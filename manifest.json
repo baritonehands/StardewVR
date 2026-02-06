@@ -1,0 +1,11 @@
+{
+  "Name": "Stardew Valley VR",
+  "Author": "YourName",
+  "Version": "1.0.0",
+  "Description": "Adds virtual reality support to Stardew Valley",
+  "UniqueID": "YourName.StardewVR",
+  "EntryDll": "StardewVR.dll",
+  "MinimumApiVersion": "3.0.0",
+  "UpdateKeys": [],
+  "Dependencies": []
+}

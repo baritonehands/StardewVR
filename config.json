@@ -1,0 +1,14 @@
+{
+  "VRScale": 100.0,
+  "ShowCompanionWindow": true,
+  "SmoothLocomotion": true,
+  "MovementSpeed": 1.0,
+  "SnapTurning": false,
+  "SnapTurnAngle": 45.0,
+  "UIDistance": 1.5,
+  "UIScale": 1.0,
+  "HandInteraction": true,
+  "DominantHand": "Right",
+  "ComfortVignette": true,
+  "CameraHeightOffset": 0.0
+}

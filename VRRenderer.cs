@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using StardewModdingAPI;
@@ -18,17 +19,31 @@ namespace StardewVR
         private RenderTarget2D leftEyeRenderTarget;
         private RenderTarget2D rightEyeRenderTarget;
         
+        // For getting actual D3D11 texture pointers
+        private IntPtr leftTexturePtr = IntPtr.Zero;
+        private IntPtr rightTexturePtr = IntPtr.Zero;
+        
+        // Simple pixel texture for drawing
+        private Texture2D pixelTexture;
+        
         public bool IsVRActive { get; private set; }
         
         // VR pose data
         private TrackedDevicePose_t[] poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
-        private Matrix headMatrix;
-        private Matrix leftEyeMatrix;
-        private Matrix rightEyeMatrix;
         
         // Recommended render target size
         private uint renderWidth;
         private uint renderHeight;
+        
+        private bool isInitialized = false;
+        private int frameCount = 0;
+
+        // D3D11 interop
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LoadLibrary(string lpFileName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetProcAddress(IntPtr hModule, string lpProcName);
 
         public VRRenderer(IMonitor monitor, ModConfig config)
         {
@@ -38,46 +53,52 @@ namespace StardewVR
 
         public bool Initialize()
         {
+            this.monitor.Log("=== VR Initialization Starting ===", LogLevel.Info);
+            
             try
             {
                 // Initialize OpenVR
                 EVRInitError error = EVRInitError.None;
                 this.vrSystem = OpenVR.Init(ref error, EVRApplicationType.VRApplication_Scene);
 
+                this.monitor.Log($"OpenVR Init Error Code: {error}", LogLevel.Info);
+
                 if (error != EVRInitError.None)
                 {
-                    this.monitor.Log($"OpenVR initialization failed: {OpenVR.GetStringForHmdError(error)}", LogLevel.Error);
+                    this.monitor.Log($"OpenVR initialization failed: {error}", LogLevel.Error);
+                    this.monitor.Log("MAKE SURE STEAMVR IS RUNNING!", LogLevel.Error);
+                    return false;
+                }
+
+                if (this.vrSystem == null)
+                {
+                    this.monitor.Log("VR System is null!", LogLevel.Error);
                     return false;
                 }
 
                 // Get recommended render target size
                 this.vrSystem.GetRecommendedRenderTargetSize(ref renderWidth, ref renderHeight);
-                this.monitor.Log($"VR render target size: {renderWidth}x{renderHeight}", LogLevel.Info);
+                this.monitor.Log($"VR Render Target: {renderWidth}x{renderHeight}", LogLevel.Info);
 
                 // Initialize render targets
                 InitializeRenderTargets();
 
-                // Setup compositor
+                // Check compositor
                 if (OpenVR.Compositor == null)
                 {
-                    this.monitor.Log("OpenVR Compositor not available", LogLevel.Error);
+                    this.monitor.Log("OpenVR Compositor not available!", LogLevel.Error);
                     return false;
                 }
 
-                // Get eye projection matrices
-                Matrix leftProjection = GetHmdMatrixProjection(EVREye.Eye_Left);
-                Matrix rightProjection = GetHmdMatrixProjection(EVREye.Eye_Right);
-                
-                // Get eye to head transforms
-                Matrix leftEyeTransform = GetHmdMatrixPose(EVREye.Eye_Left);
-                Matrix rightEyeTransform = GetHmdMatrixPose(EVREye.Eye_Right);
-
-                this.monitor.Log("VR system initialized successfully", LogLevel.Info);
+                this.isInitialized = true;
+                this.monitor.Log("=== VR READY! Press F9 to activate ===", LogLevel.Info);
+                ToggleVR();
                 return true;
             }
             catch (Exception ex)
             {
-                this.monitor.Log($"Failed to initialize VR: {ex.Message}", LogLevel.Error);
+                this.monitor.Log($"VR Init Exception: {ex.Message}", LogLevel.Error);
+                this.monitor.Log($"Stack: {ex.StackTrace}", LogLevel.Error);
                 return false;
             }
         }
@@ -86,14 +107,14 @@ namespace StardewVR
         {
             var graphicsDevice = Game1.graphics.GraphicsDevice;
             
-            // Create render targets for each eye
+            // Create render targets
             this.leftEyeRenderTarget = new RenderTarget2D(
                 graphicsDevice,
                 (int)renderWidth,
                 (int)renderHeight,
                 false,
                 SurfaceFormat.Color,
-                DepthFormat.Depth24Stencil8
+                DepthFormat.None
             );
 
             this.rightEyeRenderTarget = new RenderTarget2D(
@@ -102,109 +123,217 @@ namespace StardewVR
                 (int)renderHeight,
                 false,
                 SurfaceFormat.Color,
-                DepthFormat.Depth24Stencil8
+                DepthFormat.None
             );
 
-            // Setup textures for OpenVR submission
+            // Create a simple 1x1 white pixel texture for drawing
+            this.pixelTexture = new Texture2D(graphicsDevice, 1, 1);
+            this.pixelTexture.SetData(new[] { Color.White });
+
+            // Try to get actual texture pointers
+            leftTexturePtr = TryGetTexturePointer(this.leftEyeRenderTarget, "Left");
+            rightTexturePtr = TryGetTexturePointer(this.rightEyeRenderTarget, "Right");
+
+            // Setup textures for OpenVR
             this.leftEyeTexture = new Texture_t
             {
-                handle = (IntPtr)this.leftEyeRenderTarget.GetHashCode(),
+                handle = leftTexturePtr,
                 eType = ETextureType.DirectX,
                 eColorSpace = EColorSpace.Gamma
             };
 
             this.rightEyeTexture = new Texture_t
             {
-                handle = (IntPtr)this.rightEyeRenderTarget.GetHashCode(),
+                handle = rightTexturePtr,
                 eType = ETextureType.DirectX,
                 eColorSpace = EColorSpace.Gamma
             };
+            
+            this.monitor.Log($"Texture pointers - Left: {leftTexturePtr}, Right: {rightTexturePtr}", LogLevel.Info);
+            this.monitor.Log("Render targets created successfully", LogLevel.Info);
+        }
+
+        private IntPtr TryGetTexturePointer(RenderTarget2D renderTarget, string eyeName)
+        {
+            try
+            {
+                // Try reflection to get internal texture handle
+                var textureField = typeof(Texture2D).GetField("texture", 
+                    System.Reflection.BindingFlags.NonPublic | 
+                    System.Reflection.BindingFlags.Instance);
+                
+                if (textureField != null)
+                {
+                    var textureObj = textureField.GetValue(renderTarget);
+                    this.monitor.Log($"{eyeName} eye texture object: {textureObj?.GetType().Name}", LogLevel.Debug);
+                    
+                    if (textureObj != null)
+                    {
+                        // Try to find a pointer property
+                        var ptrProp = textureObj.GetType().GetProperty("NativePointer");
+                        if (ptrProp != null)
+                        {
+                            IntPtr ptr = (IntPtr)ptrProp.GetValue(textureObj);
+                            this.monitor.Log($"{eyeName} eye NativePointer: {ptr}", LogLevel.Debug);
+                            return ptr;
+                        }
+                        
+                        // Try alternative property names
+                        ptrProp = textureObj.GetType().GetProperty("Handle");
+                        if (ptrProp != null)
+                        {
+                            IntPtr ptr = (IntPtr)ptrProp.GetValue(textureObj);
+                            this.monitor.Log($"{eyeName} eye Handle: {ptr}", LogLevel.Debug);
+                            return ptr;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                this.monitor.Log($"Failed to get {eyeName} texture pointer via reflection: {ex.Message}", LogLevel.Warn);
+            }
+
+            // Fallback: return zero and let OpenVR give us a specific error
+            this.monitor.Log($"{eyeName} eye using fallback IntPtr.Zero", LogLevel.Warn);
+            return IntPtr.Zero;
         }
 
         public void UpdateTracking()
         {
-            if (!IsVRActive || this.vrSystem == null)
+            if (!IsVRActive || !isInitialized)
                 return;
 
-            // Wait for next frame
-            OpenVR.Compositor.WaitGetPoses(poses, new TrackedDevicePose_t[0]);
-
-            // Get HMD pose
-            if (poses[OpenVR.k_unTrackedDeviceIndex_Hmd].bPoseIsValid)
+            try
             {
-                this.headMatrix = ConvertSteamVRMatrix(poses[OpenVR.k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking);
+                OpenVR.Compositor?.WaitGetPoses(poses, new TrackedDevicePose_t[0]);
+            }
+            catch (Exception ex)
+            {
+                if (frameCount % 300 == 0) // Log every 5 seconds
+                    this.monitor.Log($"Tracking error: {ex.Message}", LogLevel.Warn);
             }
         }
 
         public void RenderWorldVR(SpriteBatch spriteBatch)
         {
-            if (!IsVRActive)
-                return;
-
-            var graphicsDevice = Game1.graphics.GraphicsDevice;
-
-            // Render left eye
-            RenderEye(spriteBatch, graphicsDevice, this.leftEyeRenderTarget, EVREye.Eye_Left);
-
-            // Render right eye
-            RenderEye(spriteBatch, graphicsDevice, this.rightEyeRenderTarget, EVREye.Eye_Right);
-        }
-
-        private void RenderEye(SpriteBatch spriteBatch, GraphicsDevice graphicsDevice, RenderTarget2D target, EVREye eye)
-        {
-            // Set render target
-            graphicsDevice.SetRenderTarget(target);
-            graphicsDevice.Clear(Color.CornflowerBlue);
-
-            // Calculate view matrix for this eye
-            Matrix eyeTransform = GetHmdMatrixPose(eye);
-            Matrix viewMatrix = Matrix.Invert(this.headMatrix * eyeTransform);
-
-            // Apply VR camera transformations
-            ApplyVRCamera(viewMatrix, eye);
-
-            // The game's normal rendering will happen here
-            // We're intercepting at the RenderedWorld event, so the game draws automatically
-
-            // Reset to backbuffer
-            graphicsDevice.SetRenderTarget(null);
-        }
-
-        private void ApplyVRCamera(Matrix viewMatrix, EVREye eye)
-        {
-            // Store original camera position
-            Vector3 originalPosition = new Vector3(Game1.viewport.X, Game1.viewport.Y, 0);
-
-            // Apply VR head tracking to camera
-            // This is a simplified approach - you'd need to adjust based on game's camera system
-            Vector3 headPosition = this.headMatrix.Translation;
-            
-            // Scale VR movement to game units
-            float vrScale = this.config.VRScale;
-            Game1.viewport.X += (int)(headPosition.X * vrScale);
-            Game1.viewport.Y += (int)(headPosition.Z * vrScale);  // Z in VR = Y in 2D game
-
-            // Apply stereo offset for each eye
-            Matrix eyeOffset = GetHmdMatrixPose(eye);
-            float stereoSeparation = eyeOffset.Translation.X * vrScale;
-            Game1.viewport.X += (int)stereoSeparation;
+            // Don't render here - will render in ComposeVRFrame
         }
 
         public void ComposeVRFrame(SpriteBatch spriteBatch)
         {
-            if (!IsVRActive)
+            if (!IsVRActive || !isInitialized)
                 return;
 
-            // Submit frames to OpenVR
-            var leftBounds = new VRTextureBounds_t
-            {
-                uMin = 0.0f,
-                uMax = 1.0f,
-                vMin = 0.0f,
-                vMax = 1.0f
-            };
+            frameCount++;
 
-            var rightBounds = new VRTextureBounds_t
+            var graphicsDevice = Game1.graphics.GraphicsDevice;
+
+            try
+            {
+                // Save current render target
+                var previousTargets = graphicsDevice.GetRenderTargets();
+
+                // Create our own SpriteBatch to avoid conflicts
+                using (SpriteBatch vrBatch = new SpriteBatch(graphicsDevice))
+                {
+                    // === RENDER LEFT EYE ===
+                    graphicsDevice.SetRenderTarget(this.leftEyeRenderTarget);
+                    graphicsDevice.Clear(Color.Blue);
+                    
+                    vrBatch.Begin(SpriteSortMode.Immediate, BlendState.AlphaBlend);
+                    DrawTestPattern(vrBatch, "LEFT", Color.Red);
+                    vrBatch.End();
+
+                    // === RENDER RIGHT EYE ===
+                    graphicsDevice.SetRenderTarget(this.rightEyeRenderTarget);
+                    graphicsDevice.Clear(Color.Green);
+                    
+                    vrBatch.Begin(SpriteSortMode.Immediate, BlendState.AlphaBlend);
+                    DrawTestPattern(vrBatch, "RIGHT", Color.Yellow);
+                    vrBatch.End();
+
+                    // Restore original render target
+                    if (previousTargets.Length > 0)
+                    {
+                        graphicsDevice.SetRenderTargets(previousTargets);
+                    }
+                    else
+                    {
+                        graphicsDevice.SetRenderTarget(null);
+                    }
+                }
+
+                // Submit to VR
+                SubmitToVR();
+
+                // Show on desktop
+                if (this.config.ShowCompanionWindow)
+                {
+                    RenderCompanionWindow(graphicsDevice);
+                }
+
+                // Log occasionally
+                if (frameCount % 120 == 0)
+                {
+                    this.monitor.Log($"VR Active - Frame {frameCount}", LogLevel.Debug);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (frameCount % 60 == 0)
+                {
+                    this.monitor.Log($"Render error: {ex.Message}", LogLevel.Error);
+                }
+            }
+        }
+
+        private void DrawTestPattern(SpriteBatch spriteBatch, string eyeName, Color squareColor)
+        {
+            int width = (int)renderWidth;
+            int height = (int)renderHeight;
+
+            // Draw a big colored square in the center
+            int squareSize = 400;
+            int centerX = width / 2 - squareSize / 2;
+            int centerY = height / 2 - squareSize / 2;
+            
+            spriteBatch.Draw(
+                this.pixelTexture,
+                new Rectangle(centerX, centerY, squareSize, squareSize),
+                squareColor
+            );
+
+            // Draw 4 corner markers
+            int cornerSize = 150;
+            
+            // Top-left (white)
+            spriteBatch.Draw(this.pixelTexture, new Rectangle(50, 50, cornerSize, cornerSize), Color.White);
+            
+            // Top-right (cyan)
+            spriteBatch.Draw(this.pixelTexture, new Rectangle(width - 200, 50, cornerSize, cornerSize), Color.Cyan);
+            
+            // Bottom-left (magenta)
+            spriteBatch.Draw(this.pixelTexture, new Rectangle(50, height - 200, cornerSize, cornerSize), Color.Magenta);
+            
+            // Bottom-right (white)
+            spriteBatch.Draw(this.pixelTexture, new Rectangle(width - 200, height - 200, cornerSize, cornerSize), Color.White);
+
+            // Draw an animated moving circle
+            int circleX = centerX + (int)(Math.Sin(frameCount * 0.05) * 300);
+            int circleY = centerY;
+            int circleSize = 80;
+            
+            spriteBatch.Draw(
+                this.pixelTexture,
+                new Rectangle(circleX, circleY, circleSize, circleSize),
+                Color.Orange
+            );
+        }
+
+        private void SubmitToVR()
+        {
+            var bounds = new VRTextureBounds_t
             {
                 uMin = 0.0f,
                 uMax = 1.0f,
@@ -215,82 +344,75 @@ namespace StardewVR
             EVRCompositorError leftError = OpenVR.Compositor.Submit(
                 EVREye.Eye_Left,
                 ref this.leftEyeTexture,
-                ref leftBounds,
+                ref bounds,
                 EVRSubmitFlags.Submit_Default
             );
 
             EVRCompositorError rightError = OpenVR.Compositor.Submit(
                 EVREye.Eye_Right,
                 ref this.rightEyeTexture,
-                ref rightBounds,
+                ref bounds,
                 EVRSubmitFlags.Submit_Default
             );
 
-            if (leftError != EVRCompositorError.None || rightError != EVRCompositorError.None)
+            // Log errors occasionally
+            if ((leftError != EVRCompositorError.None || rightError != EVRCompositorError.None) && frameCount % 120 == 0)
             {
-                this.monitor.Log($"VR submit error: L={leftError}, R={rightError}", LogLevel.Warn);
-            }
-
-            // Optional: render companion window (shows on desktop)
-            if (this.config.ShowCompanionWindow)
-            {
-                RenderCompanionWindow(spriteBatch);
+                this.monitor.Log($"Submit error - L:{leftError} R:{rightError}", LogLevel.Warn);
+                
+                if (leftTexturePtr == IntPtr.Zero || rightTexturePtr == IntPtr.Zero)
+                {
+                    this.monitor.Log("Texture pointers are null - this is why Submit is failing!", LogLevel.Error);
+                    this.monitor.Log("MonoGame/FNA doesn't expose DirectX texture pointers easily.", LogLevel.Error);
+                }
             }
         }
 
-        private void RenderCompanionWindow(SpriteBatch spriteBatch)
+        private void RenderCompanionWindow(GraphicsDevice graphicsDevice)
         {
-            // Draw left eye to main screen for desktop view
-            var screenBounds = new Rectangle(0, 0, Game1.graphics.GraphicsDevice.Viewport.Width, Game1.graphics.GraphicsDevice.Viewport.Height);
-            spriteBatch.Begin(SpriteSortMode.Immediate, BlendState.Opaque);
-            spriteBatch.Draw(this.leftEyeRenderTarget, screenBounds, Color.White);
-            spriteBatch.End();
+            try
+            {
+                using (SpriteBatch companionBatch = new SpriteBatch(graphicsDevice))
+                {
+                    var screenBounds = new Rectangle(0, 0, graphicsDevice.Viewport.Width, graphicsDevice.Viewport.Height);
+                    
+                    companionBatch.Begin(SpriteSortMode.Immediate, BlendState.Opaque);
+                    companionBatch.Draw(this.leftEyeRenderTarget, screenBounds, Color.White);
+                    companionBatch.End();
+                }
+            }
+            catch (Exception ex)
+            {
+                if (frameCount % 300 == 0)
+                    this.monitor.Log($"Companion window error: {ex.Message}", LogLevel.Warn);
+            }
         }
 
         public void ToggleVR()
         {
             this.IsVRActive = !this.IsVRActive;
             
-            if (this.IsVRActive && this.vrSystem == null)
+            this.monitor.Log($"===== VR MODE: {(this.IsVRActive ? "ON" : "OFF")} =====", LogLevel.Info);
+            
+            if (this.IsVRActive && !this.isInitialized)
             {
+                this.monitor.Log("Initializing VR now...", LogLevel.Info);
                 Initialize();
             }
-        }
 
-        private Matrix GetHmdMatrixProjection(EVREye eye)
-        {
-            HmdMatrix44_t projection = this.vrSystem.GetProjectionMatrix(eye, 0.1f, 1000.0f);
-            return ConvertSteamVRProjection(projection);
-        }
-
-        private Matrix GetHmdMatrixPose(EVREye eye)
-        {
-            HmdMatrix34_t eyeToHead = this.vrSystem.GetEyeToHeadTransform(eye);
-            return ConvertSteamVRMatrix(eyeToHead);
-        }
-
-        private Matrix ConvertSteamVRMatrix(HmdMatrix34_t pose)
-        {
-            return new Matrix(
-                pose.m0, pose.m1, pose.m2, pose.m3,
-                pose.m4, pose.m5, pose.m6, pose.m7,
-                pose.m8, pose.m9, pose.m10, pose.m11,
-                0.0f, 0.0f, 0.0f, 1.0f
-            );
-        }
-
-        private Matrix ConvertSteamVRProjection(HmdMatrix44_t projection)
-        {
-            return new Matrix(
-                projection.m0, projection.m1, projection.m2, projection.m3,
-                projection.m4, projection.m5, projection.m6, projection.m7,
-                projection.m8, projection.m9, projection.m10, projection.m11,
-                projection.m12, projection.m13, projection.m14, projection.m15
-            );
+            if (this.IsVRActive)
+            {
+                this.monitor.Log("Looking for VR display...", LogLevel.Info);
+                this.monitor.Log("Companion window should show: BLUE with RED square", LogLevel.Info);
+                this.monitor.Log("Check SMAPI console for texture pointer status", LogLevel.Info);
+            }
         }
 
         public void Dispose()
         {
+            this.monitor.Log("Shutting down VR...", LogLevel.Info);
+            
+            this.pixelTexture?.Dispose();
             this.leftEyeRenderTarget?.Dispose();
             this.rightEyeRenderTarget?.Dispose();
 

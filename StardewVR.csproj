@@ -18,8 +18,8 @@
     <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
     <PackageReference Include="SharpDX.DXGI" Version="4.2.0" />
 
-    <!-- VulkanSharp for Vulkan support -->
-    <PackageReference Include="VulkanSharp" Version="0.1.10" />
+    <!-- OpenVR.NET for proper OpenVR bindings -->
+    <PackageReference Include="OpenVR.NET" Version="0.8.5" />
   </ItemGroup>
 
   <ItemGroup>

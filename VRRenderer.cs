@@ -1,11 +1,9 @@
 using System;
-using System.Runtime.InteropServices;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using StardewModdingAPI;
 using StardewValley;
 using Valve.VR;
-using Vulkan;
 
 namespace StardewVR
 {
@@ -15,27 +13,16 @@ namespace StardewVR
         private readonly ModConfig config;
 
         private CVRSystem vrSystem;
-        private Texture_t leftEyeTexture;
-        private Texture_t rightEyeTexture;
+        private CVROverlay vrOverlay;
+        private ulong overlayHandle = 0;
 
-        // Vulkan resources
-        private Instance vkInstance;
-        private PhysicalDevice vkPhysicalDevice;
-        private Device vkDevice;
-        private Image vkLeftImage;
-        private Image vkRightImage;
-        private DeviceMemory vkLeftMemory;
-        private DeviceMemory vkRightMemory;
+        private SharpDX.Direct3D11.Device d3dDevice;
+        private SharpDX.Direct3D11.Texture2D overlayTexture;
 
-        private RenderTarget2D captureTarget;
+        private uint renderWidth = 1920;
+        private uint renderHeight = 1080;
 
         public bool IsVRActive { get; private set; }
-
-        private TrackedDevicePose_t[] poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
-
-        private uint renderWidth;
-        private uint renderHeight;
-
         private bool isInitialized = false;
         private int frameCount = 0;
 
@@ -47,37 +34,75 @@ namespace StardewVR
 
         public bool Initialize()
         {
-            this.monitor.Log("=== VR Initialization (Vulkan Mode) ===", LogLevel.Info);
+            this.monitor.Log("=== OPENVR.NET 0.8.5 OVERLAY TEST ===", LogLevel.Info);
 
             try
             {
-                EVRInitError error = EVRInitError.None;
-                this.vrSystem = OpenVR.Init(ref error, EVRApplicationType.VRApplication_Scene);
+                // Initialize OpenVR
+                var error = EVRInitError.None;
+                vrSystem = Valve.VR.OpenVR.System;
 
-                if (error != EVRInitError.None || this.vrSystem == null)
+                if (vrSystem == null)
                 {
-                    this.monitor.Log($"OpenVR failed: {error}", LogLevel.Error);
+                    // Need to initialize first
+                    Valve.VR.OpenVR.InitInternal(ref error, EVRApplicationType.VRApplication_Overlay);
+                    vrSystem = Valve.VR.OpenVR.System;
+                }
+
+                if (vrSystem == null)
+                {
+                    this.monitor.Log($"OpenVR Init failed: {error}", LogLevel.Error);
                     return false;
                 }
 
-                this.vrSystem.GetRecommendedRenderTargetSize(ref renderWidth, ref renderHeight);
-                this.monitor.Log($"VR size: {renderWidth}x{renderHeight}", LogLevel.Info);
+                this.monitor.Log("✓ OpenVR initialized!", LogLevel.Info);
 
-                if (OpenVR.Compositor == null)
+                // Get overlay interface
+                vrOverlay = Valve.VR.OpenVR.Overlay;
+
+                if (vrOverlay == null)
                 {
-                    this.monitor.Log("No compositor!", LogLevel.Error);
+                    this.monitor.Log("Overlay interface not available", LogLevel.Error);
                     return false;
                 }
 
-                // Initialize Vulkan
-                InitializeVulkan();
+                this.monitor.Log("✓ Overlay interface available", LogLevel.Info);
 
-                // Initialize capture
-                InitializeCapture();
+                // Create overlay
+                var overlayError = vrOverlay.CreateOverlay("stardewvr.test", "Stardew VR", ref overlayHandle);
+
+                if (overlayError != EVROverlayError.None)
+                {
+                    this.monitor.Log($"CreateOverlay failed: {overlayError}", LogLevel.Error);
+                    return false;
+                }
+
+                this.monitor.Log($"✓ Overlay created! Handle: {overlayHandle}", LogLevel.Info);
+
+                // Configure overlay
+                vrOverlay.SetOverlayWidthInMeters(overlayHandle, 2.5f);
+
+                // Position it in front of user
+                var transform = new HmdMatrix34_t();
+                transform.m0 = 1; transform.m1 = 0; transform.m2 = 0; transform.m3 = 0;
+                transform.m4 = 0; transform.m5 = 1; transform.m6 = 0; transform.m7 = 1.5f;
+                transform.m8 = 0; transform.m9 = 0; transform.m10 = 1; transform.m11 = -3.0f;
+
+                vrOverlay.SetOverlayTransformAbsolute(overlayHandle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref transform);
+
+                this.monitor.Log("✓ Overlay positioned", LogLevel.Info);
+
+                // Create DirectX texture
+                CreateTexture();
+
+                // Show overlay
+                vrOverlay.ShowOverlay(overlayHandle);
+
+                this.monitor.Log("✓✓✓ OVERLAY SHOULD BE VISIBLE! ✓✓✓", LogLevel.Info);
+                this.monitor.Log("Check your VR headset for a floating rainbow screen!", LogLevel.Info);
 
                 this.isInitialized = true;
                 this.IsVRActive = true;
-                this.monitor.Log("✓ VR READY (Vulkan)!", LogLevel.Info);
                 return true;
             }
             catch (Exception ex)
@@ -88,185 +113,37 @@ namespace StardewVR
             }
         }
 
-        private void InitializeVulkan()
+        private void CreateTexture()
         {
-            this.monitor.Log("Initializing Vulkan...", LogLevel.Info);
+            // Create D3D device
+            d3dDevice = new SharpDX.Direct3D11.Device(
+                SharpDX.Direct3D.DriverType.Hardware,
+                SharpDX.Direct3D11.DeviceCreationFlags.BgraSupport
+            );
 
-            try
+            this.monitor.Log($"✓ D3D11 device created", LogLevel.Info);
+
+            // Create texture
+            var desc = new SharpDX.Direct3D11.Texture2DDescription
             {
-                // Create Vulkan instance
-                var appInfo = new ApplicationInfo
-                {
-                    ApplicationName = "StardewVR",
-                    ApplicationVersion = 1,
-                    EngineName = "StardewVR",
-                    EngineVersion = 1,
-                    ApiVersion = Vulkan.Version.Make(1, 0, 0)
-                };
-
-                var instanceCreateInfo = new InstanceCreateInfo
-                {
-                    ApplicationInfo = appInfo,
-                    EnabledExtensionNames = new string[0],
-                    EnabledLayerNames = new string[0]
-                };
-
-                vkInstance = new Instance(instanceCreateInfo);
-                this.monitor.Log("✓ Vulkan instance created", LogLevel.Info);
-
-                // Get physical device
-                var physicalDevices = vkInstance.EnumeratePhysicalDevices();
-                if (physicalDevices.Length == 0)
-                {
-                    throw new Exception("No Vulkan physical devices found!");
-                }
-
-                vkPhysicalDevice = physicalDevices[0];
-                this.monitor.Log($"✓ Using GPU: {vkPhysicalDevice.GetProperties().DeviceName}", LogLevel.Info);
-
-                // Create logical device
-                var queueCreateInfo = new DeviceQueueCreateInfo
-                {
-                    QueueFamilyIndex = 0,
-                    QueuePriorities = new float[] { 1.0f }
-                };
-
-                var deviceCreateInfo = new DeviceCreateInfo
-                {
-                    QueueCreateInfos = new DeviceQueueCreateInfo[] { queueCreateInfo },
-                    EnabledExtensionNames = new string[0],
-                    EnabledLayerNames = new string[0]
-                };
-
-                vkDevice = vkPhysicalDevice.CreateDevice(deviceCreateInfo);
-                this.monitor.Log("✓ Vulkan device created", LogLevel.Info);
-
-                // Create images for VR
-                CreateVulkanImages();
-
-            }
-            catch (Exception ex)
-            {
-                this.monitor.Log($"Vulkan init failed: {ex.Message}", LogLevel.Error);
-                throw;
-            }
-        }
-
-        private void CreateVulkanImages()
-        {
-            // Create image for left eye
-            var imageCreateInfo = new ImageCreateInfo
-            {
-                ImageType = ImageType.Image2D,
-                Format = Format.B8G8R8A8Unorm,
-                Extent = new Extent3D { Width = renderWidth, Height = renderHeight, Depth = 1 },
+                Width = (int)renderWidth,
+                Height = (int)renderHeight,
                 MipLevels = 1,
-                ArrayLayers = 1,
-                Samples = SampleCountFlags.Count1,
-                Tiling = ImageTiling.Linear,
-                Usage = ImageUsageFlags.TransferDst | ImageUsageFlags.Sampled,
-                SharingMode = SharingMode.Exclusive,
-                InitialLayout = ImageLayout.Undefined
+                ArraySize = 1,
+                Format = SharpDX.DXGI.Format.B8G8R8A8_UNorm,
+                SampleDescription = new SharpDX.DXGI.SampleDescription(1, 0),
+                Usage = SharpDX.Direct3D11.ResourceUsage.Default,
+                BindFlags = SharpDX.Direct3D11.BindFlags.RenderTarget | SharpDX.Direct3D11.BindFlags.ShaderResource,
+                CpuAccessFlags = SharpDX.Direct3D11.CpuAccessFlags.None,
+                OptionFlags = SharpDX.Direct3D11.ResourceOptionFlags.Shared
             };
 
-            vkLeftImage = vkDevice.CreateImage(imageCreateInfo);
-            vkRightImage = vkDevice.CreateImage(imageCreateInfo);
+            overlayTexture = new SharpDX.Direct3D11.Texture2D(d3dDevice, desc);
 
-            this.monitor.Log("✓ Vulkan images created", LogLevel.Info);
-
-            // Allocate memory for images - use Device methods
-            var leftMemReq = vkDevice.GetImageMemoryRequirements(vkLeftImage);
-            var rightMemReq = vkDevice.GetImageMemoryRequirements(vkRightImage);
-
-            uint memoryTypeIndex = FindMemoryType(leftMemReq.MemoryTypeBits,
-                MemoryPropertyFlags.HostVisible | MemoryPropertyFlags.HostCoherent);
-
-            var allocInfo = new MemoryAllocateInfo
-            {
-                AllocationSize = leftMemReq.Size,
-                MemoryTypeIndex = memoryTypeIndex
-            };
-
-            vkLeftMemory = vkDevice.AllocateMemory(allocInfo);
-            vkDevice.BindImageMemory(vkLeftImage, vkLeftMemory, 0);
-
-            allocInfo.AllocationSize = rightMemReq.Size;
-            vkRightMemory = vkDevice.AllocateMemory(allocInfo);
-            vkDevice.BindImageMemory(vkRightImage, vkRightMemory, 0);
-
-            this.monitor.Log("✓ Vulkan memory allocated", LogLevel.Info);
-
-            // Get image handles using reflection (VulkanSharp stores handle internally)
-            var handleField = typeof(Image).GetField("m", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            IntPtr leftHandle = IntPtr.Zero;
-            IntPtr rightHandle = IntPtr.Zero;
-
-            if (handleField != null)
-            {
-                leftHandle = new IntPtr((long)(ulong)handleField.GetValue(vkLeftImage));
-                rightHandle = new IntPtr((long)(ulong)handleField.GetValue(vkRightImage));
-                this.monitor.Log($"Got handles via reflection", LogLevel.Info);
-            }
-            else
-            {
-                this.monitor.Log($"WARNING: Could not get image handles!", LogLevel.Warn);
-            }
-
-            // Setup OpenVR texture structs
-            this.leftEyeTexture = new Texture_t
-            {
-                handle = leftHandle,
-                eType = ETextureType.Vulkan,
-                eColorSpace = EColorSpace.Gamma
-            };
-
-            this.rightEyeTexture = new Texture_t
-            {
-                handle = rightHandle,
-                eType = ETextureType.Vulkan,
-                eColorSpace = EColorSpace.Gamma
-            };
-
-            this.monitor.Log($"✓ Vulkan textures ready for OpenVR", LogLevel.Info);
-            this.monitor.Log($"  Type: Vulkan", LogLevel.Info);
-            this.monitor.Log($"  Left handle: {leftHandle}", LogLevel.Info);
-            this.monitor.Log($"  Right handle: {rightHandle}", LogLevel.Info);
+            this.monitor.Log($"✓ Texture created: {overlayTexture.NativePointer}", LogLevel.Info);
         }
 
-        private uint FindMemoryType(uint typeFilter, MemoryPropertyFlags properties)
-        {
-            var memProperties = vkPhysicalDevice.GetMemoryProperties();
-
-            for (uint i = 0; i < memProperties.MemoryTypes.Length; i++)
-            {
-                if ((typeFilter & (1u << (int)i)) != 0 &&
-                    (memProperties.MemoryTypes[i].PropertyFlags & properties) == properties)
-                {
-                    return i;
-                }
-            }
-
-            throw new Exception("Failed to find suitable memory type!");
-        }
-
-        private void InitializeCapture()
-        {
-            var gd = Game1.graphics.GraphicsDevice;
-            int width = gd.PresentationParameters.BackBufferWidth;
-            int height = gd.PresentationParameters.BackBufferHeight;
-
-            this.captureTarget = new RenderTarget2D(gd, width, height, false, SurfaceFormat.Color, DepthFormat.None);
-            this.monitor.Log($"Capture: {width}x{height}", LogLevel.Info);
-        }
-
-        public void UpdateTracking()
-        {
-            if (IsVRActive && isInitialized)
-            {
-                try { OpenVR.Compositor?.WaitGetPoses(poses, new TrackedDevicePose_t[0]); } catch { }
-            }
-        }
-
+        public void UpdateTracking() { }
         public void RenderWorldVR(SpriteBatch spriteBatch) { }
 
         public void ComposeVRFrame(SpriteBatch spriteBatch)
@@ -277,79 +154,53 @@ namespace StardewVR
 
             try
             {
-                // For now, just render solid colors to test
-                WriteTestColorsToVulkan();
-                Submit();
+                // Render animated colors to texture
+                RenderToTexture();
+
+                // Create OpenVR texture struct
+                var vrTexture = new Texture_t();
+                vrTexture.handle = overlayTexture.NativePointer;
+                vrTexture.eType = ETextureType.DirectX;
+                vrTexture.eColorSpace = EColorSpace.Auto;
+
+                // Submit to overlay
+                var error = vrOverlay.SetOverlayTexture(overlayHandle, ref vrTexture);
+
+                if (frameCount % 120 == 0)
+                {
+                    this.monitor.Log($"Frame {frameCount}", LogLevel.Info);
+                    this.monitor.Log($"SetOverlayTexture: {error}", LogLevel.Info);
+
+                    if (error == EVROverlayError.None)
+                    {
+                        this.monitor.Log("✓ Texture submitted successfully!", LogLevel.Info);
+                    }
+                    else
+                    {
+                        this.monitor.Log($"Texture submit error: {error}", LogLevel.Warn);
+                    }
+                }
             }
             catch (Exception ex)
             {
                 if (frameCount % 60 == 0)
-                    this.monitor.Log($"Error: {ex.Message}", LogLevel.Error);
+                    this.monitor.Log($"Frame error: {ex.Message}", LogLevel.Error);
             }
         }
 
-        private void WriteTestColorsToVulkan()
+        private void RenderToTexture()
         {
-            try
+            var ctx = d3dDevice.ImmediateContext;
+
+            using (var rtv = new SharpDX.Direct3D11.RenderTargetView(d3dDevice, overlayTexture))
             {
-                // Create solid color buffers
-                byte[] redData = CreateSolidColor((int)renderWidth, (int)renderHeight, 0, 0, 255, 255);
-                byte[] greenData = CreateSolidColor((int)renderWidth, (int)renderHeight, 0, 255, 0, 255);
+                // Animated rainbow
+                float t = frameCount / 60.0f;
+                float r = (float)(Math.Sin(t) * 0.5 + 0.5);
+                float g = (float)(Math.Sin(t + 2.0) * 0.5 + 0.5);
+                float b = (float)(Math.Sin(t + 4.0) * 0.5 + 0.5);
 
-                // Map and write to Vulkan memory
-                WriteToVulkanImage(vkLeftMemory, redData);
-                WriteToVulkanImage(vkRightMemory, greenData);
-            }
-            catch (Exception ex)
-            {
-                if (frameCount % 60 == 0)
-                    this.monitor.Log($"Write error: {ex.Message}", LogLevel.Error);
-            }
-        }
-
-        private byte[] CreateSolidColor(int width, int height, byte r, byte g, byte b, byte a)
-        {
-            byte[] data = new byte[width * height * 4];
-            for (int i = 0; i < width * height; i++)
-            {
-                data[i * 4 + 0] = b; // BGRA
-                data[i * 4 + 1] = g;
-                data[i * 4 + 2] = r;
-                data[i * 4 + 3] = a;
-            }
-            return data;
-        }
-
-        private void WriteToVulkanImage(DeviceMemory memory, byte[] data)
-        {
-            IntPtr mappedPtr = vkDevice.MapMemory(memory, 0, (ulong)data.Length, 0);
-            Marshal.Copy(data, 0, mappedPtr, data.Length);
-            vkDevice.UnmapMemory(memory);
-        }
-
-        private void Submit()
-        {
-            var bounds = new VRTextureBounds_t { uMin = 0, uMax = 1, vMin = 0, vMax = 1 };
-
-            EVRCompositorError le = OpenVR.Compositor.Submit(EVREye.Eye_Left, ref leftEyeTexture, ref bounds, EVRSubmitFlags.Submit_Default);
-            EVRCompositorError re = OpenVR.Compositor.Submit(EVREye.Eye_Right, ref rightEyeTexture, ref bounds, EVRSubmitFlags.Submit_Default);
-
-            if (frameCount == 1 || frameCount % 120 == 0)
-            {
-                this.monitor.Log("======================", LogLevel.Info);
-                this.monitor.Log($"Frame {frameCount} (VULKAN)", LogLevel.Info);
-                this.monitor.Log($"Submit: L={le} R={re}", LogLevel.Info);
-                this.monitor.Log($"Expected: RED (left), GREEN (right)", LogLevel.Info);
-
-                if (le == EVRCompositorError.None && re == EVRCompositorError.None)
-                {
-                    this.monitor.Log("✓✓✓ SUCCESS! VULKAN WORKS! ✓✓✓", LogLevel.Info);
-                }
-                else
-                {
-                    this.monitor.Log($"Error: {le}", LogLevel.Error);
-                }
-                this.monitor.Log("======================", LogLevel.Info);
+                ctx.ClearRenderTargetView(rtv, new SharpDX.Mathematics.Interop.RawColor4(r, g, b, 1.0f));
             }
         }
 
@@ -361,29 +212,25 @@ namespace StardewVR
 
         public void Dispose()
         {
-            captureTarget?.Dispose();
+            this.monitor.Log("Cleaning up VR...", LogLevel.Info);
+
+            if (vrOverlay != null && overlayHandle != 0)
+            {
+                try
+                {
+                    vrOverlay.DestroyOverlay(overlayHandle);
+                }
+                catch { }
+            }
+
+            overlayTexture?.Dispose();
+            d3dDevice?.Dispose();
 
             try
             {
-                if (vkDevice != null)
-                {
-                    // Just try to free everything - Vulkan handles invalid calls gracefully
-                    try { vkDevice.FreeMemory(vkLeftMemory); } catch { }
-                    try { vkDevice.FreeMemory(vkRightMemory); } catch { }
-                    try { vkDevice.DestroyImage(vkLeftImage); } catch { }
-                    try { vkDevice.DestroyImage(vkRightImage); } catch { }
-
-                    vkDevice.Destroy();
-                }
-
-                vkInstance?.Destroy();
+                Valve.VR.OpenVR.ShutdownInternal();
             }
-            catch (Exception ex)
-            {
-                // Ignore cleanup errors
-            }
-
-            if (vrSystem != null) { OpenVR.Shutdown(); vrSystem = null; }
+            catch { }
         }
     }
 }

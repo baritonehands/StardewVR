@@ -13,17 +13,20 @@
   <ItemGroup>
     <!-- SMAPI dependencies -->
     <PackageReference Include="Pathoschild.Stardew.ModBuildConfig" Version="4.1.1" />
-    <PackageReference Include="SharpDX" Version="4.2.0" />
+
+    <!-- SharpDX for DirectX interop -->
     <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
     <PackageReference Include="SharpDX.DXGI" Version="4.2.0" />
+
+    <!-- VulkanSharp for Vulkan support -->
+    <PackageReference Include="VulkanSharp" Version="0.1.10" />
   </ItemGroup>
 
   <ItemGroup>
     <None Include="manifest.json">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
-    <!-- Include openvr_api.dll if present -->
-    <None Include="lib/openvr_api.dll" Condition="Exists('lib/openvr_api.dll')">
+    <None Include="openvr_api.dll" Condition="Exists('openvr_api.dll')">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
   </ItemGroup>

@@ -45,6 +45,8 @@ namespace Valve.VR
         Vulkan = 2,
         IOSurface = 3,
         DirectX12 = 4,
+        DXGISharedHandle = 5,
+        Metal = 6,
     }
 
     public enum EColorSpace
@@ -216,7 +218,7 @@ namespace Valve.VR
 
                 // Initialize OpenVR
                 IntPtr token = VR_InitInternal(ref error, applicationType);
-                
+
                 if (error != EVRInitError.None)
                     return null;
 

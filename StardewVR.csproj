@@ -12,21 +12,31 @@
 
   <ItemGroup>
     <!-- SMAPI dependencies -->
+    <PackageReference Include="OpenXR.Loader" Version="1.0.10.2" />
     <PackageReference Include="Pathoschild.Stardew.ModBuildConfig" Version="4.1.1" />
 
-    <!-- SharpDX for DirectX interop -->
-    <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
-    <PackageReference Include="SharpDX.DXGI" Version="4.2.0" />
-
-    <!-- OpenVR.NET for proper OpenVR bindings -->
-    <PackageReference Include="OpenVR.NET" Version="0.8.5" />
+    <!-- Silk.NET for OpenXR and Vulkan - using version compatible with .NET 6 -->
+    <PackageReference Include="Silk.NET.OpenXR" Version="2.16.0" />
+    <PackageReference Include="Silk.NET.Vulkan" Version="2.16.0" />
+    <PackageReference Include="Silk.NET.Vulkan.Extensions.KHR" Version="2.16.0" />
+    <PackageReference Include="Silk.NET.Core" Version="2.16.0" />
   </ItemGroup>
+
+  <Target Name="CopyOpenXRLoaderDll" AfterTargets="Build">
+    <Message Text="Copying OpenXR Loader DLL to output directory..." Importance="high" />
+    <!-- Adjust the SourceFiles path based on your package version and architecture -->
+    <Copy
+            SourceFiles="$(NuGetPackageRoot)openxr.loader\1.0.10.2\native\x64\release\bin\openxr_loader.dll"
+            DestinationFolder="$(OutputPath)"
+            SkipUnchangedFiles="true"
+    />
+  </Target>
 
   <ItemGroup>
     <None Include="manifest.json">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
-    <None Include="openvr_api.dll" Condition="Exists('openvr_api.dll')">
+    <None Include="openxr_loader.dll" Condition="Exists('openxr_loader.dll')">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
   </ItemGroup>

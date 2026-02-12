@@ -16,33 +16,30 @@ namespace StardewVR
 
             this.Monitor.Log("Stardew Valley VR mod loaded!", LogLevel.Info);
 
-            // Initialize VR on game launch
-            helper.Events.GameLoop.GameLaunched += OnGameLaunched;
+            // Initialize VR IMMEDIATELY, before game starts
+            this.Monitor.Log("Initializing VR before game starts...", LogLevel.Info);
 
-            // Render VR each frame
-            helper.Events.Display.RenderedWorld += OnRenderedWorld;
-            helper.Events.Display.Rendered += OnRendered;
-        }
-
-        private void OnGameLaunched(object sender, GameLaunchedEventArgs e)
-        {
             try
             {
-                this.vrRenderer = new VRRenderer(this.Monitor, this.config);
+                this.vrRenderer = new VRRenderer(this.Monitor, this.config, helper);
 
                 if (this.vrRenderer.Initialize())
                 {
-                    this.Monitor.Log("VR system initialized successfully!", LogLevel.Info);
+                    this.Monitor.Log("✓ VR initialized successfully!", LogLevel.Info);
                 }
                 else
                 {
-                    this.Monitor.Log("Failed to initialize VR system. Running in standard mode.", LogLevel.Warn);
+                    this.Monitor.Log("Failed to initialize VR", LogLevel.Warn);
                 }
             }
             catch (Exception ex)
             {
-                this.Monitor.Log($"VR initialization error: {ex.Message}", LogLevel.Error);
+                this.Monitor.Log($"VR init error: {ex.Message}", LogLevel.Error);
             }
+
+            // Render VR each frame
+            helper.Events.Display.RenderedWorld += OnRenderedWorld;
+            helper.Events.Display.Rendered += OnRendered;
         }
 
         private void OnRenderedWorld(object sender, RenderedWorldEventArgs e)

@@ -16,12 +16,22 @@ namespace StardewVR
 
             this.Monitor.Log("Stardew Valley VR mod loaded!", LogLevel.Info);
 
-            // Initialize VR IMMEDIATELY, before game starts
-            this.Monitor.Log("Initializing VR before game starts...", LogLevel.Info);
+            // Initialize VR AFTER game launches, not during mod load
+            helper.Events.GameLoop.GameLaunched += OnGameLaunched;
+            
+            // Update and render VR each frame
+            helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
+            helper.Events.Display.RenderedWorld += OnRenderedWorld;
+            helper.Events.Display.Rendered += OnRendered;
+        }
+
+        private void OnGameLaunched(object sender, GameLaunchedEventArgs e)
+        {
+            this.Monitor.Log("Game launched, initializing VR...", LogLevel.Info);
 
             try
             {
-                this.vrRenderer = new VRRenderer(this.Monitor, this.config, helper);
+                this.vrRenderer = new VRRenderer(this.Monitor, this.config, this.Helper);
 
                 if (this.vrRenderer.Initialize())
                 {
@@ -35,11 +45,20 @@ namespace StardewVR
             catch (Exception ex)
             {
                 this.Monitor.Log($"VR init error: {ex.Message}", LogLevel.Error);
+                this.Monitor.Log($"Stack: {ex.StackTrace}", LogLevel.Error);
             }
+        }
 
-            // Render VR each frame
-            helper.Events.Display.RenderedWorld += OnRenderedWorld;
-            helper.Events.Display.Rendered += OnRendered;
+        private void OnUpdateTicked(object sender, UpdateTickedEventArgs e)
+        {
+            try
+            {
+                this.vrRenderer?.UpdateTracking();
+            }
+            catch (Exception ex)
+            {
+                this.Monitor.Log($"VR tracking update error: {ex.Message}", LogLevel.Error);
+            }
         }
 
         private void OnRenderedWorld(object sender, RenderedWorldEventArgs e)

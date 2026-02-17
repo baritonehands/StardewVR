@@ -48,6 +48,7 @@ namespace StardewVR
         private int frameCount = 0;
 
         private SessionState sessionState = SessionState.Unknown;
+        private bool sessionRunning = false;
 
         public VRRenderer(IMonitor monitor, ModConfig config, IModHelper helper)
         {
@@ -116,7 +117,7 @@ namespace StardewVR
 
             xr = GetApi();
 
-            // Create instance
+            // Create instance with Vulkan extension
             var appInfo = new ApplicationInfo
             {
                 ApplicationVersion = 1,
@@ -134,15 +135,33 @@ namespace StardewVR
             for (int i = 0; i < Math.Min(engineName.Length, 128); i++)
                 appInfo.EngineName[i] = engineName[i];
 
+            // Enable Vulkan extension - use enable2 which has the better functions
+            var extensionNames = new[]
+            {
+                Marshal.StringToHGlobalAnsi("XR_KHR_vulkan_enable2")
+            };
+
+            var extensionNamesPtr = Marshal.AllocHGlobal(IntPtr.Size * extensionNames.Length);
+            for (int i = 0; i < extensionNames.Length; i++)
+            {
+                Marshal.WriteIntPtr(extensionNamesPtr, i * IntPtr.Size, extensionNames[i]);
+            }
+
             var instanceCreateInfo = new InstanceCreateInfo
             {
                 Type = StructureType.InstanceCreateInfo,
                 ApplicationInfo = appInfo,
-                EnabledExtensionCount = 0,
+                EnabledExtensionCount = (uint)extensionNames.Length,
+                EnabledExtensionNames = (byte**)extensionNamesPtr,
                 EnabledApiLayerCount = 0
             };
 
             Result result = xr.CreateInstance(in instanceCreateInfo, ref xrInstance);
+
+            // Cleanup
+            for (int i = 0; i < extensionNames.Length; i++)
+                Marshal.FreeHGlobal(extensionNames[i]);
+            Marshal.FreeHGlobal(extensionNamesPtr);
 
             if (result != Result.Success)
             {
@@ -150,7 +169,7 @@ namespace StardewVR
                 return false;
             }
 
-            this.monitor.Log("✓ OpenXR instance created", LogLevel.Info);
+            this.monitor.Log("✓ OpenXR instance created with Vulkan extension", LogLevel.Info);
 
             // Get system
             var systemGetInfo = new SystemGetInfo
@@ -203,16 +222,37 @@ namespace StardewVR
 
             vk = Silk.NET.Vulkan.Vk.GetApi();
 
-            // Get Vulkan requirements from OpenXR
-            var graphicsRequirements = new GraphicsRequirementsVulkanKHR
+            // We need to get the actual vkGetInstanceProcAddr function pointer
+            // The Silk.NET Vk context should have it
+            IntPtr vkGetInstanceProcAddrPtr = IntPtr.Zero;
+            
+            // Try to get it from the Vulkan loader DLL directly
+            try
             {
-                Type = StructureType.GraphicsRequirementsVulkanKhr
-            };
+                // Load vulkan-1.dll
+                IntPtr vulkanModule = NativeLibrary.Load("vulkan-1.dll");
+                vkGetInstanceProcAddrPtr = NativeLibrary.GetExport(vulkanModule, "vkGetInstanceProcAddr");
+                this.monitor.Log($"✓ Got vkGetInstanceProcAddr: {vkGetInstanceProcAddrPtr}", LogLevel.Info);
+            }
+            catch (Exception ex)
+            {
+                this.monitor.Log($"Failed to load vkGetInstanceProcAddr: {ex.Message}", LogLevel.Error);
+                return false;
+            }
 
-            // Note: We need the XR_KHR_vulkan_enable extension for this
-            // For now, create Vulkan instance manually
+            // Get xrCreateVulkanInstanceKHR function (from enable2 extension)
+            Silk.NET.Core.PfnVoidFunction createInstanceFunc = default;
+            IntPtr createInstanceName = Marshal.StringToHGlobalAnsi("xrCreateVulkanInstanceKHR");
+            Result xrResult = xr.GetInstanceProcAddr(xrInstance, (byte*)createInstanceName, &createInstanceFunc);
+            Marshal.FreeHGlobal(createInstanceName);
 
-            // Create Vulkan instance
+            if (xrResult != Result.Success || createInstanceFunc.Handle == null)
+            {
+                this.monitor.Log($"Failed to get xrCreateVulkanInstanceKHR: {xrResult}", LogLevel.Error);
+                return false;
+            }
+
+            // Prepare Vulkan instance create info
             IntPtr vkAppNamePtr = Marshal.StringToHGlobalAnsi("StardewVR");
             IntPtr vkEngineNamePtr = Marshal.StringToHGlobalAnsi("StardewVR");
 
@@ -226,46 +266,103 @@ namespace StardewVR
                 ApiVersion = Silk.NET.Vulkan.Vk.Version12
             };
 
-            var instanceCreateInfo = new Silk.NET.Vulkan.InstanceCreateInfo
+            var vkInstanceCreateInfo = new Silk.NET.Vulkan.InstanceCreateInfo
             {
                 SType = Silk.NET.Vulkan.StructureType.InstanceCreateInfo,
                 PApplicationInfo = &vkAppInfo
             };
 
-            Silk.NET.Vulkan.Result vkResult = vk.CreateInstance(in instanceCreateInfo, null, out vkInstance);
+            // Call xrCreateVulkanInstanceKHR
+            // Convert IntPtr to PfnVoidFunction by reinterpreting the bytes
+            Silk.NET.Core.PfnVoidFunction pfnGetInstanceProcAddr = default;
+            *(IntPtr*)&pfnGetInstanceProcAddr = vkGetInstanceProcAddrPtr;
+            
+            var createInfo = new VulkanInstanceCreateInfoKHR
+            {
+                Type = StructureType.VulkanInstanceCreateInfoKhr,
+                SystemId = xrSystemId,
+                CreateFlags = 0,
+                PfnGetInstanceProcAddr = pfnGetInstanceProcAddr,
+                VulkanCreateInfo = &vkInstanceCreateInfo
+            };
+
+            Silk.NET.Vulkan.Instance vkInstanceResult = default;
+            Silk.NET.Vulkan.Result vkCreateResult = default;
+
+            delegate* unmanaged<XrInstance, VulkanInstanceCreateInfoKHR*, Silk.NET.Vulkan.Instance*, Silk.NET.Vulkan.Result*, int> createVkInstance =
+                (delegate* unmanaged<XrInstance, VulkanInstanceCreateInfoKHR*, Silk.NET.Vulkan.Instance*, Silk.NET.Vulkan.Result*, int>)createInstanceFunc.Handle;
+
+            int callResult = createVkInstance(xrInstance, &createInfo, &vkInstanceResult, &vkCreateResult);
 
             Marshal.FreeHGlobal(vkAppNamePtr);
             Marshal.FreeHGlobal(vkEngineNamePtr);
 
-            if (vkResult != Silk.NET.Vulkan.Result.Success)
+            if (callResult != 0 || vkCreateResult != Silk.NET.Vulkan.Result.Success)
             {
-                this.monitor.Log($"Vulkan instance failed: {vkResult}", LogLevel.Error);
+                this.monitor.Log($"xrCreateVulkanInstanceKHR failed: XR={callResult}, VK={vkCreateResult}", LogLevel.Error);
+                this.monitor.Log($"  XR error code: {callResult} (0 = success, negative = error)", LogLevel.Error);
+                this.monitor.Log($"  VK result: {vkCreateResult}", LogLevel.Error);
+                this.monitor.Log($"  SystemId: {xrSystemId}", LogLevel.Error);
                 return false;
             }
 
-            this.monitor.Log("✓ Vulkan instance created", LogLevel.Info);
+            vkInstance = vkInstanceResult;
+            this.monitor.Log("✓ Vulkan instance created via OpenXR", LogLevel.Info);
 
-            // Get physical device
-            uint deviceCount = 0;
-            vk.EnumeratePhysicalDevices(vkInstance, &deviceCount, null);
+            // Get xrGetVulkanGraphicsDevice2KHR function
+            Silk.NET.Core.PfnVoidFunction getDeviceFunc = default;
+            IntPtr getDeviceName = Marshal.StringToHGlobalAnsi("xrGetVulkanGraphicsDevice2KHR");
+            xrResult = xr.GetInstanceProcAddr(xrInstance, (byte*)getDeviceName, &getDeviceFunc);
+            Marshal.FreeHGlobal(getDeviceName);
 
-            if (deviceCount == 0)
+            if (xrResult != Result.Success || getDeviceFunc.Handle == null)
             {
-                this.monitor.Log("No Vulkan devices", LogLevel.Error);
+                this.monitor.Log($"Failed to get xrGetVulkanGraphicsDevice2KHR: {xrResult}", LogLevel.Error);
                 return false;
             }
 
-            var devices = stackalloc VkPhysicalDevice[(int)deviceCount];
-            vk.EnumeratePhysicalDevices(vkInstance, &deviceCount, devices);
-            vkPhysicalDevice = devices[0];
+            // Get physical device from OpenXR
+            var getDeviceInfo = new VulkanGraphicsDeviceGetInfoKHR
+            {
+                Type = StructureType.VulkanGraphicsDeviceGetInfoKhr,
+                SystemId = xrSystemId,
+                VulkanInstance = new Silk.NET.Core.Native.VkHandle(vkInstance.Handle)
+            };
+
+            Silk.NET.Vulkan.PhysicalDevice vkPhysicalDeviceResult = default;
+
+            delegate* unmanaged<XrInstance, VulkanGraphicsDeviceGetInfoKHR*, Silk.NET.Vulkan.PhysicalDevice*, int> getVkDevice =
+                (delegate* unmanaged<XrInstance, VulkanGraphicsDeviceGetInfoKHR*, Silk.NET.Vulkan.PhysicalDevice*, int>)getDeviceFunc.Handle;
+
+            callResult = getVkDevice(xrInstance, &getDeviceInfo, &vkPhysicalDeviceResult);
+
+            if (callResult != 0)
+            {
+                this.monitor.Log($"xrGetVulkanGraphicsDevice2KHR failed: {callResult}", LogLevel.Error);
+                return false;
+            }
+
+            vkPhysicalDevice = vkPhysicalDeviceResult;
 
             Silk.NET.Vulkan.PhysicalDeviceProperties props;
             vk.GetPhysicalDeviceProperties(vkPhysicalDevice, out props);
             string deviceName = Marshal.PtrToStringAnsi((IntPtr)props.DeviceName);
 
-            this.monitor.Log($"✓ Vulkan GPU: {deviceName}", LogLevel.Info);
+            this.monitor.Log($"✓ Vulkan GPU from OpenXR: {deviceName}", LogLevel.Info);
 
-            // Create device
+            // Get xrCreateVulkanDeviceKHR function
+            Silk.NET.Core.PfnVoidFunction createDeviceFunc = default;
+            IntPtr createDeviceName = Marshal.StringToHGlobalAnsi("xrCreateVulkanDeviceKHR");
+            xrResult = xr.GetInstanceProcAddr(xrInstance, (byte*)createDeviceName, &createDeviceFunc);
+            Marshal.FreeHGlobal(createDeviceName);
+
+            if (xrResult != Result.Success || createDeviceFunc.Handle == null)
+            {
+                this.monitor.Log($"Failed to get xrCreateVulkanDeviceKHR: {xrResult}", LogLevel.Error);
+                return false;
+            }
+
+            // Create logical device via OpenXR
             var queueCreateInfo = new Silk.NET.Vulkan.DeviceQueueCreateInfo
             {
                 SType = Silk.NET.Vulkan.StructureType.DeviceQueueCreateInfo,
@@ -283,24 +380,76 @@ namespace StardewVR
                 PQueueCreateInfos = &queueCreateInfo
             };
 
-            vkResult = vk.CreateDevice(vkPhysicalDevice, in deviceCreateInfo, null, out vkDevice);
-
-            if (vkResult != Silk.NET.Vulkan.Result.Success)
+            var createDeviceInfo = new VulkanDeviceCreateInfoKHR
             {
-                this.monitor.Log($"Vulkan device failed: {vkResult}", LogLevel.Error);
+                Type = StructureType.VulkanDeviceCreateInfoKhr,
+                SystemId = xrSystemId,
+                CreateFlags = 0,
+                PfnGetInstanceProcAddr = pfnGetInstanceProcAddr,
+                VulkanPhysicalDevice = new Silk.NET.Core.Native.VkHandle(vkPhysicalDevice.Handle),
+                VulkanCreateInfo = &deviceCreateInfo
+            };
+
+            Silk.NET.Vulkan.Device vkDeviceResult = default;
+            Silk.NET.Vulkan.Result vkDeviceCreateResult = default;
+
+            delegate* unmanaged<XrInstance, VulkanDeviceCreateInfoKHR*, Silk.NET.Vulkan.Device*, Silk.NET.Vulkan.Result*, int> createVkDevice =
+                (delegate* unmanaged<XrInstance, VulkanDeviceCreateInfoKHR*, Silk.NET.Vulkan.Device*, Silk.NET.Vulkan.Result*, int>)createDeviceFunc.Handle;
+
+            callResult = createVkDevice(xrInstance, &createDeviceInfo, &vkDeviceResult, &vkDeviceCreateResult);
+
+            if (callResult != 0 || vkDeviceCreateResult != Silk.NET.Vulkan.Result.Success)
+            {
+                this.monitor.Log($"xrCreateVulkanDeviceKHR failed: XR={callResult}, VK={vkDeviceCreateResult}", LogLevel.Error);
                 return false;
             }
+
+            vkDevice = vkDeviceResult;
+            this.monitor.Log("✓ Vulkan device created via OpenXR", LogLevel.Info);
 
             // Get queue
             vk.GetDeviceQueue(vkDevice, 0, 0, out vkQueue);
 
-            this.monitor.Log("✓ Vulkan device created", LogLevel.Info);
             return true;
         }
 
         private bool CreateSession()
         {
             this.monitor.Log("Creating OpenXR session...", LogLevel.Info);
+
+            // IMPORTANT: Get Vulkan graphics requirements BEFORE creating session
+            var graphicsRequirements = new GraphicsRequirementsVulkanKHR
+            {
+                Type = StructureType.GraphicsRequirementsVulkanKhr
+            };
+
+            // Get the function pointer for xrGetVulkanGraphicsRequirements2KHR (enable2 version)
+            Silk.NET.Core.PfnVoidFunction funcPtr = default;
+            IntPtr namePtr = Marshal.StringToHGlobalAnsi("xrGetVulkanGraphicsRequirements2KHR");
+            Result result = xr.GetInstanceProcAddr(xrInstance, (byte*)namePtr, &funcPtr);
+            Marshal.FreeHGlobal(namePtr);
+
+            if (result != Result.Success || funcPtr.Handle == null)
+            {
+                this.monitor.Log($"Failed to get xrGetVulkanGraphicsRequirements2KHR: {result}", LogLevel.Error);
+                return false;
+            }
+
+            // Call the function
+            delegate* unmanaged<XrInstance, ulong, GraphicsRequirementsVulkanKHR*, int> getVulkanRequirements =
+                (delegate* unmanaged<XrInstance, ulong, GraphicsRequirementsVulkanKHR*, int>)funcPtr.Handle;
+
+            int callResult = getVulkanRequirements(xrInstance, xrSystemId, &graphicsRequirements);
+
+            if (callResult != 0)
+            {
+                this.monitor.Log($"GetVulkanGraphicsRequirements failed: {callResult}", LogLevel.Error);
+                return false;
+            }
+
+            this.monitor.Log($"✓ Vulkan requirements obtained", LogLevel.Info);
+            this.monitor.Log($"  Min API version: {graphicsRequirements.MinApiVersionSupported}", LogLevel.Info);
+            this.monitor.Log($"  Max API version: {graphicsRequirements.MaxApiVersionSupported}", LogLevel.Info);
 
             // Create session with Vulkan binding
             var graphicsBinding = new GraphicsBindingVulkanKHR
@@ -320,7 +469,7 @@ namespace StardewVR
                 SystemId = xrSystemId
             };
 
-            Result result = xr.CreateSession(xrInstance, in sessionCreateInfo, ref xrSession);
+            result = xr.CreateSession(xrInstance, in sessionCreateInfo, ref xrSession);
 
             if (result != Result.Success)
             {
@@ -352,22 +501,84 @@ namespace StardewVR
 
             this.monitor.Log("✓ Reference space created", LogLevel.Info);
 
-            // Begin session
-            var sessionBeginInfo = new SessionBeginInfo
-            {
-                Type = StructureType.SessionBeginInfo,
-                PrimaryViewConfigurationType = ViewConfigurationType.PrimaryStereo
-            };
-
-            result = xr.BeginSession(xrSession, in sessionBeginInfo);
-
-            if (result != Result.Success)
-            {
-                this.monitor.Log($"BeginSession failed: {result}", LogLevel.Error);
+            // DON'T call BeginSession here - wait for the Ready state
+            // BeginSession will be called in UpdateTracking when state changes to Ready
+            
+            // Create swapchains for rendering
+            if (!CreateSwapchains())
                 return false;
+
+            this.monitor.Log("✓ Session initialized (waiting for Ready state)", LogLevel.Info);
+            
+            // Poll events once to check initial state
+            this.monitor.Log($"Current session state before polling: {sessionState}", LogLevel.Info);
+            UpdateTracking();
+            this.monitor.Log($"Session state after polling: {sessionState}", LogLevel.Info);
+            
+            // If we're already at Ready state, begin the session now
+            if (sessionState == SessionState.Ready && !sessionRunning)
+            {
+                this.monitor.Log("Attempting to begin session...", LogLevel.Info);
+                
+                var sessionBeginInfo = new SessionBeginInfo
+                {
+                    Type = StructureType.SessionBeginInfo,
+                    PrimaryViewConfigurationType = ViewConfigurationType.PrimaryStereo
+                };
+
+                result = xr.BeginSession(xrSession, in sessionBeginInfo);
+
+                this.monitor.Log($"BeginSession result: {result}", LogLevel.Info);
+                
+                if (result == Result.Success)
+                {
+                    sessionRunning = true;
+                    this.monitor.Log("✓ Session started immediately!", LogLevel.Info);
+                }
+                else
+                {
+                    this.monitor.Log($"BeginSession failed: {result}", LogLevel.Error);
+                }
+            }
+            else
+            {
+                this.monitor.Log($"Not starting session: state={sessionState}, running={sessionRunning}", LogLevel.Info);
+            }
+            
+            return true;
+        }
+
+        private bool CreateSwapchains()
+        {
+            this.monitor.Log("Creating swapchains...", LogLevel.Info);
+
+            // We need 2 swapchains (left and right eye)
+            for (int eye = 0; eye < 2; eye++)
+            {
+                var swapchainCreateInfo = new SwapchainCreateInfo
+                {
+                    Type = StructureType.SwapchainCreateInfo,
+                    UsageFlags = SwapchainUsageFlags.ColorAttachmentBit | SwapchainUsageFlags.TransferDstBit,
+                    Format = 44, // VK_FORMAT_R8G8B8A8_SRGB
+                    SampleCount = 1,
+                    Width = renderWidth,
+                    Height = renderHeight,
+                    FaceCount = 1,
+                    ArraySize = 1,
+                    MipCount = 1
+                };
+
+                Result result = xr.CreateSwapchain(xrSession, in swapchainCreateInfo, ref xrSwapchains[eye]);
+
+                if (result != Result.Success)
+                {
+                    this.monitor.Log($"Failed to create swapchain {eye}: {result}", LogLevel.Error);
+                    return false;
+                }
+
+                this.monitor.Log($"✓ Swapchain {eye} created", LogLevel.Info);
             }
 
-            this.monitor.Log("✓ Session started!", LogLevel.Info);
             return true;
         }
 
@@ -381,15 +592,49 @@ namespace StardewVR
                 Type = StructureType.EventDataBuffer
             };
 
+            bool hadEvent = false;
             while (xr.PollEvent(xrInstance, &eventData) == Result.Success)
             {
+                hadEvent = true;
                 if (eventData.Type == StructureType.EventDataSessionStateChanged)
                 {
                     var stateEvent = (EventDataSessionStateChanged*)&eventData;
+                    var oldState = sessionState;
                     sessionState = stateEvent->State;
 
-                    this.monitor.Log($"Session state: {sessionState}", LogLevel.Info);
+                    this.monitor.Log($"Session state: {oldState} -> {sessionState}", LogLevel.Info);
                 }
+            }
+
+            // Check if we need to start the session (whether from event or just checking)
+            if (sessionState == SessionState.Ready && !sessionRunning)
+            {
+                this.monitor.Log("Session is Ready, starting session...", LogLevel.Info);
+                
+                var sessionBeginInfo = new SessionBeginInfo
+                {
+                    Type = StructureType.SessionBeginInfo,
+                    PrimaryViewConfigurationType = ViewConfigurationType.PrimaryStereo
+                };
+
+                Result result = xr.BeginSession(xrSession, in sessionBeginInfo);
+
+                if (result == Result.Success)
+                {
+                    sessionRunning = true;
+                    this.monitor.Log("✓ Session started!", LogLevel.Info);
+                }
+                else
+                {
+                    this.monitor.Log($"BeginSession failed: {result}", LogLevel.Error);
+                }
+            }
+            else if (sessionState == SessionState.Stopping && sessionRunning)
+            {
+                // End the session when it's stopping
+                xr.EndSession(xrSession);
+                sessionRunning = false;
+                this.monitor.Log("Session ended", LogLevel.Info);
             }
         }
 
@@ -401,23 +646,79 @@ namespace StardewVR
 
             frameCount++;
 
-            if (sessionState != SessionState.Focused && sessionState != SessionState.Synchronized && sessionState != SessionState.Visible)
+            // Always poll for state changes
+            UpdateTracking();
+
+            // Allow rendering if session is running (even if state is still Ready)
+            if (!sessionRunning)
             {
                 if (frameCount % 120 == 0)
-                    this.monitor.Log($"Session not ready: {sessionState}", LogLevel.Info);
+                    this.monitor.Log($"Session not running yet: {sessionState}", LogLevel.Info);
                 return;
             }
 
-            // TODO: Actual rendering
-            // 1. Wait for frame
-            // 2. Acquire swapchain images
-            // 3. Render to images
-            // 4. Release images
-            // 5. Submit frame
-
-            if (frameCount % 120 == 0)
+            try
             {
-                this.monitor.Log($"Frame {frameCount} - OpenXR active, state: {sessionState}", LogLevel.Info);
+                // Wait for the next frame
+                var frameWaitInfo = new FrameWaitInfo
+                {
+                    Type = StructureType.FrameWaitInfo
+                };
+
+                var frameState = new FrameState
+                {
+                    Type = StructureType.FrameState
+                };
+
+                Result result = xr.WaitFrame(xrSession, in frameWaitInfo, ref frameState);
+                if (result != Result.Success)
+                {
+                    if (frameCount % 60 == 0)
+                        this.monitor.Log($"WaitFrame failed: {result}", LogLevel.Warn);
+                    return;
+                }
+
+                // Begin frame
+                var frameBeginInfo = new FrameBeginInfo
+                {
+                    Type = StructureType.FrameBeginInfo
+                };
+
+                result = xr.BeginFrame(xrSession, in frameBeginInfo);
+                if (result != Result.Success)
+                {
+                    if (frameCount % 60 == 0)
+                        this.monitor.Log($"BeginFrame failed: {result}", LogLevel.Warn);
+                    return;
+                }
+
+                // End frame (even if we don't render anything yet)
+                var frameEndInfo = new FrameEndInfo
+                {
+                    Type = StructureType.FrameEndInfo,
+                    DisplayTime = frameState.PredictedDisplayTime,
+                    EnvironmentBlendMode = EnvironmentBlendMode.Opaque,
+                    LayerCount = 0,
+                    Layers = null
+                };
+
+                result = xr.EndFrame(xrSession, in frameEndInfo);
+                if (result != Result.Success)
+                {
+                    if (frameCount % 60 == 0)
+                        this.monitor.Log($"EndFrame failed: {result}", LogLevel.Warn);
+                    return;
+                }
+
+                if (frameCount % 120 == 0)
+                {
+                    this.monitor.Log($"Frame {frameCount} - Rendering at {sessionState}", LogLevel.Info);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (frameCount % 60 == 0)
+                    this.monitor.Log($"Frame error: {ex.Message}", LogLevel.Error);
             }
         }
 

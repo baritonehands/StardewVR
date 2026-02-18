@@ -811,7 +811,7 @@ namespace StardewVR
                 // Read the backbuffer
                 graphicsDevice.GetBackBufferData(backbufferData);
                 
-                // Convert Color[] to byte[] (RGBA) and scale/crop to VR resolution if needed
+                // Convert Color[] to byte[] (RGBA) and flip vertically
                 int minWidth = Math.Min(width, (int)renderWidth);
                 int minHeight = Math.Min(height, (int)renderHeight);
                 
@@ -819,14 +819,17 @@ namespace StardewVR
                 {
                     for (int x = 0; x < minWidth; x++)
                     {
-                        int srcIdx = y * width + x;
+                        // Flip Y coordinate for Vulkan
+                        int srcY = height - 1 - y;
+                        int srcIdx = srcY * width + x;
                         int dstIdx = (y * (int)renderWidth + x) * 4;
                         
                         if (srcIdx < backbufferData.Length && dstIdx + 3 < cpuImageData.Length)
                         {
-                            cpuImageData[dstIdx + 0] = backbufferData[srcIdx].R;
+                            // Swap R and B channels (BGR vs RGB difference)
+                            cpuImageData[dstIdx + 0] = backbufferData[srcIdx].B;
                             cpuImageData[dstIdx + 1] = backbufferData[srcIdx].G;
-                            cpuImageData[dstIdx + 2] = backbufferData[srcIdx].B;
+                            cpuImageData[dstIdx + 2] = backbufferData[srcIdx].R;
                             cpuImageData[dstIdx + 3] = backbufferData[srcIdx].A;
                         }
                     }

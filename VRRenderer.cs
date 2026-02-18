@@ -43,6 +43,11 @@ namespace StardewVR
         
         private Silk.NET.Vulkan.CommandPool vkCommandPool;
         private Silk.NET.Vulkan.CommandBuffer vkCommandBuffer;
+        
+        // Staging buffer for copying game content to Vulkan
+        private Silk.NET.Vulkan.Buffer vkStagingBuffer;
+        private Silk.NET.Vulkan.DeviceMemory vkStagingMemory;
+        private byte[] cpuImageData;
 
         private uint renderWidth = 1920;
         private uint renderHeight = 1080;
@@ -64,6 +69,14 @@ namespace StardewVR
         public bool Initialize()
         {
             this.monitor.Log("=== OPENXR + VULKAN (SILK.NET) ===", LogLevel.Info);
+            
+            // Check what graphics API Stardew Valley is using
+            var graphicsDevice = Game1.graphics?.GraphicsDevice;
+            if (graphicsDevice != null)
+            {
+                this.monitor.Log($"Stardew Valley GraphicsDevice: {graphicsDevice.GetType().Name}", LogLevel.Info);
+                this.monitor.Log($"  Adapter: {graphicsDevice.Adapter?.Description}", LogLevel.Info);
+            }
 
             try
             {
@@ -448,6 +461,75 @@ namespace StardewVR
             }
             
             this.monitor.Log("✓ Vulkan command pool and buffer created", LogLevel.Info);
+            
+            // Create staging buffer for game content transfer
+            ulong stagingBufferSize = renderWidth * renderHeight * 4; // RGBA8
+            
+            var bufferCreateInfo = new Silk.NET.Vulkan.BufferCreateInfo
+            {
+                SType = Silk.NET.Vulkan.StructureType.BufferCreateInfo,
+                Size = stagingBufferSize,
+                Usage = Silk.NET.Vulkan.BufferUsageFlags.TransferSrcBit,
+                SharingMode = Silk.NET.Vulkan.SharingMode.Exclusive
+            };
+            
+            vkRes = vk.CreateBuffer(vkDevice, in bufferCreateInfo, null, out vkStagingBuffer);
+            if (vkRes != Silk.NET.Vulkan.Result.Success)
+            {
+                this.monitor.Log($"Failed to create staging buffer: {vkRes}", LogLevel.Error);
+                return false;
+            }
+            
+            // Get memory requirements
+            Silk.NET.Vulkan.MemoryRequirements memReqs;
+            vk.GetBufferMemoryRequirements(vkDevice, vkStagingBuffer, out memReqs);
+            
+            // Find host-visible memory type
+            Silk.NET.Vulkan.PhysicalDeviceMemoryProperties memProps;
+            vk.GetPhysicalDeviceMemoryProperties(vkPhysicalDevice, out memProps);
+            
+            uint memoryTypeIndex = 0;
+            bool foundMemoryType = false;
+            for (uint i = 0; i < memProps.MemoryTypeCount; i++)
+            {
+                if ((memReqs.MemoryTypeBits & (1 << (int)i)) != 0 &&
+                    (memProps.MemoryTypes[(int)i].PropertyFlags & 
+                     (Silk.NET.Vulkan.MemoryPropertyFlags.HostVisibleBit | 
+                      Silk.NET.Vulkan.MemoryPropertyFlags.HostCoherentBit)) ==
+                     (Silk.NET.Vulkan.MemoryPropertyFlags.HostVisibleBit | 
+                      Silk.NET.Vulkan.MemoryPropertyFlags.HostCoherentBit))
+                {
+                    memoryTypeIndex = i;
+                    foundMemoryType = true;
+                    break;
+                }
+            }
+            
+            if (!foundMemoryType)
+            {
+                this.monitor.Log("Failed to find suitable memory type", LogLevel.Error);
+                return false;
+            }
+            
+            // Allocate memory
+            var allocInfo = new Silk.NET.Vulkan.MemoryAllocateInfo
+            {
+                SType = Silk.NET.Vulkan.StructureType.MemoryAllocateInfo,
+                AllocationSize = memReqs.Size,
+                MemoryTypeIndex = memoryTypeIndex
+            };
+            
+            vkRes = vk.AllocateMemory(vkDevice, in allocInfo, null, out vkStagingMemory);
+            if (vkRes != Silk.NET.Vulkan.Result.Success)
+            {
+                this.monitor.Log($"Failed to allocate staging memory: {vkRes}", LogLevel.Error);
+                return false;
+            }
+            
+            vk.BindBufferMemory(vkDevice, vkStagingBuffer, vkStagingMemory, 0);
+            
+            cpuImageData = new byte[stagingBufferSize];
+            this.monitor.Log("✓ Staging buffer created for game content", LogLevel.Info);
 
             return true;
         }
@@ -711,6 +793,54 @@ namespace StardewVR
         }
 
         public void RenderWorldVR(SpriteBatch spriteBatch) { }
+        
+        private bool CaptureGameFramebuffer()
+        {
+            try
+            {
+                var graphicsDevice = Game1.graphics?.GraphicsDevice;
+                if (graphicsDevice == null) return false;
+                
+                // Get current viewport size
+                int width = graphicsDevice.Viewport.Width;
+                int height = graphicsDevice.Viewport.Height;
+                
+                // Create a Color array to hold the backbuffer data
+                Color[] backbufferData = new Color[width * height];
+                
+                // Read the backbuffer
+                graphicsDevice.GetBackBufferData(backbufferData);
+                
+                // Convert Color[] to byte[] (RGBA) and scale/crop to VR resolution if needed
+                int minWidth = Math.Min(width, (int)renderWidth);
+                int minHeight = Math.Min(height, (int)renderHeight);
+                
+                for (int y = 0; y < minHeight; y++)
+                {
+                    for (int x = 0; x < minWidth; x++)
+                    {
+                        int srcIdx = y * width + x;
+                        int dstIdx = (y * (int)renderWidth + x) * 4;
+                        
+                        if (srcIdx < backbufferData.Length && dstIdx + 3 < cpuImageData.Length)
+                        {
+                            cpuImageData[dstIdx + 0] = backbufferData[srcIdx].R;
+                            cpuImageData[dstIdx + 1] = backbufferData[srcIdx].G;
+                            cpuImageData[dstIdx + 2] = backbufferData[srcIdx].B;
+                            cpuImageData[dstIdx + 3] = backbufferData[srcIdx].A;
+                        }
+                    }
+                }
+                
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (frameCount % 60 == 0)
+                    this.monitor.Log($"Failed to capture framebuffer: {ex.Message}", LogLevel.Warn);
+                return false;
+            }
+        }
 
         public void ComposeVRFrame(SpriteBatch spriteBatch)
         {
@@ -827,7 +957,13 @@ namespace StardewVR
 
                             xr.WaitSwapchainImage(xrSwapchains[eye], in waitInfo);
 
-                            // Render to the swapchain image!
+                            // Capture game framebuffer (only once per frame, not per eye)
+                            if (eye == 0)
+                            {
+                                CaptureGameFramebuffer();
+                            }
+
+                            // Render the game content to the swapchain image!
                             var vkImage = swapchainImages[eye][(int)imageIndex];
                             
                             // Begin command buffer
@@ -838,6 +974,15 @@ namespace StardewVR
                             };
                             
                             vk.BeginCommandBuffer(vkCommandBuffer, in beginInfo);
+                            
+                            // Upload game data to staging buffer
+                            void* mappedMemory;
+                            vk.MapMemory(vkDevice, vkStagingMemory, 0, (ulong)cpuImageData.Length, 0, &mappedMemory);
+                            fixed (byte* dataPtr = cpuImageData)
+                            {
+                                Buffer.MemoryCopy(dataPtr, mappedMemory, cpuImageData.Length, cpuImageData.Length);
+                            }
+                            vk.UnmapMemory(vkDevice, vkStagingMemory);
                             
                             // Transition image to TRANSFER_DST
                             var barrier = new Silk.NET.Vulkan.ImageMemoryBarrier
@@ -867,24 +1012,35 @@ namespace StardewVR
                                 0, 0, null, 0, null, 1, &barrier
                             );
                             
-                            // Clear to bright green
-                            var clearColor = new Silk.NET.Vulkan.ClearColorValue(0.0f, 1.0f, 0.0f, 1.0f);
-                            var range = new Silk.NET.Vulkan.ImageSubresourceRange
+                            // Copy from staging buffer to image
+                            var bufferImageCopy = new Silk.NET.Vulkan.BufferImageCopy
                             {
-                                AspectMask = Silk.NET.Vulkan.ImageAspectFlags.ColorBit,
-                                BaseMipLevel = 0,
-                                LevelCount = 1,
-                                BaseArrayLayer = 0,
-                                LayerCount = 1
+                                BufferOffset = 0,
+                                BufferRowLength = renderWidth,
+                                BufferImageHeight = renderHeight,
+                                ImageSubresource = new Silk.NET.Vulkan.ImageSubresourceLayers
+                                {
+                                    AspectMask = Silk.NET.Vulkan.ImageAspectFlags.ColorBit,
+                                    MipLevel = 0,
+                                    BaseArrayLayer = 0,
+                                    LayerCount = 1
+                                },
+                                ImageOffset = new Silk.NET.Vulkan.Offset3D { X = 0, Y = 0, Z = 0 },
+                                ImageExtent = new Silk.NET.Vulkan.Extent3D 
+                                { 
+                                    Width = renderWidth, 
+                                    Height = renderHeight, 
+                                    Depth = 1 
+                                }
                             };
                             
-                            vk.CmdClearColorImage(
+                            vk.CmdCopyBufferToImage(
                                 vkCommandBuffer,
+                                vkStagingBuffer,
                                 vkImage,
                                 Silk.NET.Vulkan.ImageLayout.TransferDstOptimal,
-                                &clearColor,
                                 1,
-                                &range
+                                &bufferImageCopy
                             );
                             
                             // Transition image to COLOR_ATTACHMENT

@@ -32,6 +32,7 @@ namespace StardewVR
         private Session xrSession;
         private Space xrSpace;
         private Swapchain[] xrSwapchains = new Swapchain[2]; // Left and right eye
+        private List<Silk.NET.Vulkan.Image>[] swapchainImages = new List<Silk.NET.Vulkan.Image>[2]; // Vulkan images for each swapchain
 
         // Vulkan objects
         private Silk.NET.Vulkan.Vk vk;
@@ -39,6 +40,9 @@ namespace StardewVR
         private VkPhysicalDevice vkPhysicalDevice;
         private VkDevice vkDevice;
         private VkQueue vkQueue;
+        
+        private Silk.NET.Vulkan.CommandPool vkCommandPool;
+        private Silk.NET.Vulkan.CommandBuffer vkCommandBuffer;
 
         private uint renderWidth = 1920;
         private uint renderHeight = 1080;
@@ -410,6 +414,41 @@ namespace StardewVR
             // Get queue
             vk.GetDeviceQueue(vkDevice, 0, 0, out vkQueue);
 
+            this.monitor.Log("✓ Vulkan device created via OpenXR", LogLevel.Info);
+            
+            // Create command pool
+            var commandPoolCreateInfo = new Silk.NET.Vulkan.CommandPoolCreateInfo
+            {
+                SType = Silk.NET.Vulkan.StructureType.CommandPoolCreateInfo,
+                QueueFamilyIndex = 0,
+                Flags = Silk.NET.Vulkan.CommandPoolCreateFlags.ResetCommandBufferBit
+            };
+            
+            Silk.NET.Vulkan.Result vkRes = vk.CreateCommandPool(vkDevice, in commandPoolCreateInfo, null, out vkCommandPool);
+            if (vkRes != Silk.NET.Vulkan.Result.Success)
+            {
+                this.monitor.Log($"Failed to create command pool: {vkRes}", LogLevel.Error);
+                return false;
+            }
+            
+            // Allocate command buffer
+            var commandBufferAllocateInfo = new Silk.NET.Vulkan.CommandBufferAllocateInfo
+            {
+                SType = Silk.NET.Vulkan.StructureType.CommandBufferAllocateInfo,
+                CommandPool = vkCommandPool,
+                Level = Silk.NET.Vulkan.CommandBufferLevel.Primary,
+                CommandBufferCount = 1
+            };
+            
+            vkRes = vk.AllocateCommandBuffers(vkDevice, in commandBufferAllocateInfo, out vkCommandBuffer);
+            if (vkRes != Silk.NET.Vulkan.Result.Success)
+            {
+                this.monitor.Log($"Failed to allocate command buffer: {vkRes}", LogLevel.Error);
+                return false;
+            }
+            
+            this.monitor.Log("✓ Vulkan command pool and buffer created", LogLevel.Info);
+
             return true;
         }
 
@@ -577,6 +616,42 @@ namespace StardewVR
                 }
 
                 this.monitor.Log($"✓ Swapchain {eye} created", LogLevel.Info);
+
+                // Enumerate swapchain images
+                uint imageCount = 0;
+                result = xr.EnumerateSwapchainImages(xrSwapchains[eye], 0, &imageCount, null);
+                
+                if (result != Result.Success)
+                {
+                    this.monitor.Log($"Failed to get swapchain image count: {result}", LogLevel.Error);
+                    return false;
+                }
+
+                this.monitor.Log($"  Swapchain {eye} has {imageCount} images", LogLevel.Info);
+
+                // Get the actual Vulkan images
+                var swapchainVkImages = stackalloc SwapchainImageVulkanKHR[(int)imageCount];
+                for (int i = 0; i < imageCount; i++)
+                {
+                    swapchainVkImages[i].Type = StructureType.SwapchainImageVulkanKhr;
+                }
+
+                result = xr.EnumerateSwapchainImages(xrSwapchains[eye], imageCount, &imageCount, (SwapchainImageBaseHeader*)swapchainVkImages);
+
+                if (result != Result.Success)
+                {
+                    this.monitor.Log($"Failed to enumerate swapchain images: {result}", LogLevel.Error);
+                    return false;
+                }
+
+                // Store the images
+                swapchainImages[eye] = new List<Silk.NET.Vulkan.Image>();
+                for (int i = 0; i < imageCount; i++)
+                {
+                    var vkImage = new Silk.NET.Vulkan.Image(swapchainVkImages[i].Image);
+                    swapchainImages[eye].Add(vkImage);
+                    this.monitor.Log($"  Image {i}: Handle={vkImage.Handle}", LogLevel.Info);
+                }
             }
 
             return true;
@@ -592,10 +667,7 @@ namespace StardewVR
                 Type = StructureType.EventDataBuffer
             };
 
-            bool hadEvent = false;
-            while (xr.PollEvent(xrInstance, &eventData) == Result.Success)
-            {
-                hadEvent = true;
+            while (xr.PollEvent(xrInstance, &eventData) == Result.Success) {
                 if (eventData.Type == StructureType.EventDataSessionStateChanged)
                 {
                     var stateEvent = (EventDataSessionStateChanged*)&eventData;
@@ -692,14 +764,216 @@ namespace StardewVR
                     return;
                 }
 
-                // End frame (even if we don't render anything yet)
+                // Only render if frame should be rendered
+                uint layerCount = 0;
+                CompositionLayerProjection* projectionLayer = null;
+                
+                if (frameCount % 120 == 0)
+                    this.monitor.Log($"ShouldRender: {frameState.ShouldRender}", LogLevel.Info);
+                
+                if (frameState.ShouldRender > 0)
+                {
+                    // Locate views
+                    var viewLocateInfo = new ViewLocateInfo
+                    {
+                        Type = StructureType.ViewLocateInfo,
+                        ViewConfigurationType = ViewConfigurationType.PrimaryStereo,
+                        DisplayTime = frameState.PredictedDisplayTime,
+                        Space = xrSpace
+                    };
+
+                    var viewState = new ViewState
+                    {
+                        Type = StructureType.ViewState
+                    };
+
+                    uint viewCountOutput = 0;
+                    var views = stackalloc View[2];
+                    views[0].Type = StructureType.View;
+                    views[1].Type = StructureType.View;
+
+                    result = xr.LocateView(xrSession, in viewLocateInfo, ref viewState, 2, &viewCountOutput, views);
+                    
+                    if (frameCount % 120 == 0)
+                        this.monitor.Log($"LocateViews result: {result}, viewCount: {viewCountOutput}", LogLevel.Info);
+                    
+                    if (result == Result.Success)
+                    {
+                        // Render to swapchains
+                        var projectionViews = stackalloc CompositionLayerProjectionView[2];
+                        
+                        for (int eye = 0; eye < 2; eye++)
+                        {
+                            // Acquire swapchain image
+                            var acquireInfo = new SwapchainImageAcquireInfo
+                            {
+                                Type = StructureType.SwapchainImageAcquireInfo
+                            };
+
+                            uint imageIndex = 0;
+                            result = xr.AcquireSwapchainImage(xrSwapchains[eye], in acquireInfo, &imageIndex);
+                            
+                            if (frameCount % 120 == 0 && eye == 0)
+                                this.monitor.Log($"AcquireSwapchainImage: {result}, index: {imageIndex}", LogLevel.Info);
+                            
+                            if (result != Result.Success) continue;
+
+                            // Wait for swapchain image
+                            var waitInfo = new SwapchainImageWaitInfo
+                            {
+                                Type = StructureType.SwapchainImageWaitInfo,
+                                Timeout = long.MaxValue
+                            };
+
+                            xr.WaitSwapchainImage(xrSwapchains[eye], in waitInfo);
+
+                            // Render to the swapchain image!
+                            var vkImage = swapchainImages[eye][(int)imageIndex];
+                            
+                            // Begin command buffer
+                            var beginInfo = new Silk.NET.Vulkan.CommandBufferBeginInfo
+                            {
+                                SType = Silk.NET.Vulkan.StructureType.CommandBufferBeginInfo,
+                                Flags = Silk.NET.Vulkan.CommandBufferUsageFlags.OneTimeSubmitBit
+                            };
+                            
+                            vk.BeginCommandBuffer(vkCommandBuffer, in beginInfo);
+                            
+                            // Transition image to TRANSFER_DST
+                            var barrier = new Silk.NET.Vulkan.ImageMemoryBarrier
+                            {
+                                SType = Silk.NET.Vulkan.StructureType.ImageMemoryBarrier,
+                                SrcAccessMask = 0,
+                                DstAccessMask = Silk.NET.Vulkan.AccessFlags.TransferWriteBit,
+                                OldLayout = Silk.NET.Vulkan.ImageLayout.Undefined,
+                                NewLayout = Silk.NET.Vulkan.ImageLayout.TransferDstOptimal,
+                                SrcQueueFamilyIndex = Silk.NET.Vulkan.Vk.QueueFamilyIgnored,
+                                DstQueueFamilyIndex = Silk.NET.Vulkan.Vk.QueueFamilyIgnored,
+                                Image = vkImage,
+                                SubresourceRange = new Silk.NET.Vulkan.ImageSubresourceRange
+                                {
+                                    AspectMask = Silk.NET.Vulkan.ImageAspectFlags.ColorBit,
+                                    BaseMipLevel = 0,
+                                    LevelCount = 1,
+                                    BaseArrayLayer = 0,
+                                    LayerCount = 1
+                                }
+                            };
+                            
+                            vk.CmdPipelineBarrier(
+                                vkCommandBuffer,
+                                Silk.NET.Vulkan.PipelineStageFlags.TopOfPipeBit,
+                                Silk.NET.Vulkan.PipelineStageFlags.TransferBit,
+                                0, 0, null, 0, null, 1, &barrier
+                            );
+                            
+                            // Clear to bright green
+                            var clearColor = new Silk.NET.Vulkan.ClearColorValue(0.0f, 1.0f, 0.0f, 1.0f);
+                            var range = new Silk.NET.Vulkan.ImageSubresourceRange
+                            {
+                                AspectMask = Silk.NET.Vulkan.ImageAspectFlags.ColorBit,
+                                BaseMipLevel = 0,
+                                LevelCount = 1,
+                                BaseArrayLayer = 0,
+                                LayerCount = 1
+                            };
+                            
+                            vk.CmdClearColorImage(
+                                vkCommandBuffer,
+                                vkImage,
+                                Silk.NET.Vulkan.ImageLayout.TransferDstOptimal,
+                                &clearColor,
+                                1,
+                                &range
+                            );
+                            
+                            // Transition image to COLOR_ATTACHMENT
+                            barrier.SrcAccessMask = Silk.NET.Vulkan.AccessFlags.TransferWriteBit;
+                            barrier.DstAccessMask = Silk.NET.Vulkan.AccessFlags.ColorAttachmentReadBit;
+                            barrier.OldLayout = Silk.NET.Vulkan.ImageLayout.TransferDstOptimal;
+                            barrier.NewLayout = Silk.NET.Vulkan.ImageLayout.ColorAttachmentOptimal;
+                            
+                            vk.CmdPipelineBarrier(
+                                vkCommandBuffer,
+                                Silk.NET.Vulkan.PipelineStageFlags.TransferBit,
+                                Silk.NET.Vulkan.PipelineStageFlags.ColorAttachmentOutputBit,
+                                0, 0, null, 0, null, 1, &barrier
+                            );
+                            
+                            vk.EndCommandBuffer(vkCommandBuffer);
+                            
+                            // Submit command buffer
+                            fixed (Silk.NET.Vulkan.CommandBuffer* cmdBufPtr = &vkCommandBuffer)
+                            {
+                                var submitInfo = new Silk.NET.Vulkan.SubmitInfo
+                                {
+                                    SType = Silk.NET.Vulkan.StructureType.SubmitInfo,
+                                    CommandBufferCount = 1,
+                                    PCommandBuffers = cmdBufPtr
+                                };
+                                
+                                vk.QueueSubmit(vkQueue, 1, &submitInfo, default);
+                            }
+                            vk.QueueWaitIdle(vkQueue);
+
+                            // Release swapchain image
+                            var releaseInfo = new SwapchainImageReleaseInfo
+                            {
+                                Type = StructureType.SwapchainImageReleaseInfo
+                            };
+
+                            xr.ReleaseSwapchainImage(xrSwapchains[eye], in releaseInfo);
+
+                            // Set up projection view
+                            projectionViews[eye] = new CompositionLayerProjectionView
+                            {
+                                Type = StructureType.CompositionLayerProjectionView,
+                                Pose = views[eye].Pose,
+                                Fov = views[eye].Fov,
+                                SubImage = new SwapchainSubImage
+                                {
+                                    Swapchain = xrSwapchains[eye],
+                                    ImageRect = new Rect2Di
+                                    {
+                                        Offset = new Offset2Di { X = 0, Y = 0 },
+                                        Extent = new Extent2Di { Width = (int)renderWidth, Height = (int)renderHeight }
+                                    },
+                                    ImageArrayIndex = 0
+                                }
+                            };
+                        }
+
+                        // Create projection layer
+                        var layer = new CompositionLayerProjection
+                        {
+                            Type = StructureType.CompositionLayerProjection,
+                            LayerFlags = 0,
+                            Space = xrSpace,
+                            ViewCount = 2,
+                            Views = projectionViews
+                        };
+
+                        projectionLayer = &layer;
+                        layerCount = 1;
+                        
+                        if (frameCount % 120 == 0)
+                            this.monitor.Log($"Submitting layer, layerCount: {layerCount}", LogLevel.Info);
+                    }
+                }
+                else
+                {
+                    if (frameCount % 120 == 0)
+                        this.monitor.Log("Not rendering - ShouldRender is false", LogLevel.Info);
+                }
+
+                // End frame
                 var frameEndInfo = new FrameEndInfo
                 {
                     Type = StructureType.FrameEndInfo,
                     DisplayTime = frameState.PredictedDisplayTime,
                     EnvironmentBlendMode = EnvironmentBlendMode.Opaque,
-                    LayerCount = 0,
-                    Layers = null
+                    LayerCount = layerCount,
+                    Layers = (CompositionLayerBaseHeader**)&projectionLayer
                 };
 
                 result = xr.EndFrame(xrSession, in frameEndInfo);

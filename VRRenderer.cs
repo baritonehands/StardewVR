@@ -63,6 +63,10 @@ namespace StardewVR
         
         // 3D world representation
         private VRWorld3D world3D;
+        private SoftwareRenderer softwareRenderer;
+        
+        // Rendering mode
+        private bool render3DMode = true; // Set to true to test 3D rendering
 
         public VRRenderer(IMonitor monitor, ModConfig config, IModHelper helper)
         {
@@ -70,6 +74,7 @@ namespace StardewVR
             this.config = config;
             this.helper = helper;
             this.world3D = new VRWorld3D(monitor);
+            this.softwareRenderer = new SoftwareRenderer(monitor);
         }
 
         public bool Initialize()
@@ -926,6 +931,89 @@ namespace StardewVR
             world3D.BuildSimple3DWorld();
         }
         
+        /// <summary>
+        /// Render 3D world using software rasterization
+        /// </summary>
+        private void Render3DWorld()
+        {
+            // Initialize software renderer with our pixel buffer
+            softwareRenderer.Initialize((int)renderWidth, (int)renderHeight, cpuImageData);
+            
+            // Clear to sky blue
+            softwareRenderer.Clear(135, 206, 235);
+            
+            // Set up camera
+            var (cameraPos, lookAt) = world3D.GetCameraTransform();
+            softwareRenderer.SetCamera(cameraPos, lookAt);
+            
+            // Render each floor tile
+            var tiles = world3D.GetFloorVertices();
+            int tileCount = tiles.Count / 6; // 6 vertices per tile (2 triangles)
+            
+            if (frameCount % 120 == 0)
+                this.monitor.Log($"Rendering {tileCount} tiles from camera at ({cameraPos.X:F2}, {cameraPos.Y:F2}, {cameraPos.Z:F2})", LogLevel.Info);
+            
+            // For now, just render colored rectangles for each tile
+            // We'll use different colors to distinguish tiles
+            var floorTiles = new System.Collections.Generic.List<VRWorld3D.FloorTile>();
+            var location = Game1.currentLocation;
+            if (location != null)
+            {
+                var backLayer = location.Map.GetLayer("Back");
+                var playerPos = Game1.player.Position;
+                var playerTile = new Microsoft.Xna.Framework.Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
+                
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int tileX = playerTile.X + dx;
+                        int tileY = playerTile.Y + dy;
+                        
+                        if (tileX >= 0 && tileY >= 0 && tileX < backLayer.LayerWidth && tileY < backLayer.LayerHeight)
+                        {
+                            var tile = backLayer.Tiles[tileX, tileY];
+                            if (tile != null)
+                            {
+                                Vector3 worldPos = new Vector3(tileX * 0.64f, 0.0f, -tileY * 0.64f);
+                                
+                                // Use different colors based on tile index for variety
+                                byte r = (byte)((tile.TileIndex * 37) % 200 + 55);
+                                byte g = (byte)((tile.TileIndex * 73) % 200 + 55);
+                                byte b = (byte)((tile.TileIndex * 151) % 200 + 55);
+                                
+                                softwareRenderer.RenderFloorTile(worldPos, 0.64f, r, g, b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        /// <summary>
+        /// Render a test pattern (gradient) instead of game content
+        /// </summary>
+        private void RenderTestPattern(int eye, uint imageIndex)
+        {
+            // Create a simple gradient pattern in CPU memory
+            for (uint y = 0; y < renderHeight; y++)
+            {
+                for (uint x = 0; x < renderWidth; x++)
+                {
+                    int idx = (int)((y * renderWidth + x) * 4);
+                    
+                    if (idx + 3 < cpuImageData.Length)
+                    {
+                        // Create a gradient: Red increases left to right, Green increases top to bottom
+                        cpuImageData[idx + 0] = (byte)((x * 255) / renderWidth);   // R
+                        cpuImageData[idx + 1] = (byte)((y * 255) / renderHeight);  // G
+                        cpuImageData[idx + 2] = (byte)(128);  // B - constant
+                        cpuImageData[idx + 3] = 255;          // A - opaque
+                    }
+                }
+            }
+        }
+        
         private bool CaptureGameFramebuffer()
         {
             try
@@ -1124,12 +1212,22 @@ namespace StardewVR
                     
                     if (result == Result.Success)
                     {
-                        // Capture game framebuffer once
-                        bool captureSuccess = CaptureGameFramebuffer();
-                        
-                        if (!captureSuccess && frameCount % 60 == 0)
+                        // Capture or generate content once
+                        if (render3DMode)
                         {
-                            this.monitor.Log("Failed to capture framebuffer", LogLevel.Warn);
+                            // 3D MODE: Render 3D world
+                            Render3DWorld();
+                            if (frameCount % 120 == 0)
+                                this.monitor.Log("Rendered 3D world", LogLevel.Info);
+                        }
+                        else
+                        {
+                            // 2D MODE: Capture game
+                            bool captureSuccess = CaptureGameFramebuffer();
+                            if (!captureSuccess && frameCount % 60 == 0)
+                            {
+                                this.monitor.Log("Failed to capture framebuffer", LogLevel.Warn);
+                            }
                         }
                         
                         // For quad layer, only render to one swapchain

@@ -48,6 +48,8 @@ namespace StardewVR
         private Silk.NET.Vulkan.Buffer vkStagingBuffer;
         private Silk.NET.Vulkan.DeviceMemory vkStagingMemory;
         private byte[] cpuImageData;
+        private uint lastGameWidth = 0;
+        private uint lastGameHeight = 0;
 
         private uint renderWidth = 1920;
         private uint renderHeight = 1080;
@@ -461,75 +463,6 @@ namespace StardewVR
             }
             
             this.monitor.Log("✓ Vulkan command pool and buffer created", LogLevel.Info);
-            
-            // Create staging buffer for game content transfer
-            ulong stagingBufferSize = renderWidth * renderHeight * 4; // RGBA8
-            
-            var bufferCreateInfo = new Silk.NET.Vulkan.BufferCreateInfo
-            {
-                SType = Silk.NET.Vulkan.StructureType.BufferCreateInfo,
-                Size = stagingBufferSize,
-                Usage = Silk.NET.Vulkan.BufferUsageFlags.TransferSrcBit,
-                SharingMode = Silk.NET.Vulkan.SharingMode.Exclusive
-            };
-            
-            vkRes = vk.CreateBuffer(vkDevice, in bufferCreateInfo, null, out vkStagingBuffer);
-            if (vkRes != Silk.NET.Vulkan.Result.Success)
-            {
-                this.monitor.Log($"Failed to create staging buffer: {vkRes}", LogLevel.Error);
-                return false;
-            }
-            
-            // Get memory requirements
-            Silk.NET.Vulkan.MemoryRequirements memReqs;
-            vk.GetBufferMemoryRequirements(vkDevice, vkStagingBuffer, out memReqs);
-            
-            // Find host-visible memory type
-            Silk.NET.Vulkan.PhysicalDeviceMemoryProperties memProps;
-            vk.GetPhysicalDeviceMemoryProperties(vkPhysicalDevice, out memProps);
-            
-            uint memoryTypeIndex = 0;
-            bool foundMemoryType = false;
-            for (uint i = 0; i < memProps.MemoryTypeCount; i++)
-            {
-                if ((memReqs.MemoryTypeBits & (1 << (int)i)) != 0 &&
-                    (memProps.MemoryTypes[(int)i].PropertyFlags & 
-                     (Silk.NET.Vulkan.MemoryPropertyFlags.HostVisibleBit | 
-                      Silk.NET.Vulkan.MemoryPropertyFlags.HostCoherentBit)) ==
-                     (Silk.NET.Vulkan.MemoryPropertyFlags.HostVisibleBit | 
-                      Silk.NET.Vulkan.MemoryPropertyFlags.HostCoherentBit))
-                {
-                    memoryTypeIndex = i;
-                    foundMemoryType = true;
-                    break;
-                }
-            }
-            
-            if (!foundMemoryType)
-            {
-                this.monitor.Log("Failed to find suitable memory type", LogLevel.Error);
-                return false;
-            }
-            
-            // Allocate memory
-            var allocInfo = new Silk.NET.Vulkan.MemoryAllocateInfo
-            {
-                SType = Silk.NET.Vulkan.StructureType.MemoryAllocateInfo,
-                AllocationSize = memReqs.Size,
-                MemoryTypeIndex = memoryTypeIndex
-            };
-            
-            vkRes = vk.AllocateMemory(vkDevice, in allocInfo, null, out vkStagingMemory);
-            if (vkRes != Silk.NET.Vulkan.Result.Success)
-            {
-                this.monitor.Log($"Failed to allocate staging memory: {vkRes}", LogLevel.Error);
-                return false;
-            }
-            
-            vk.BindBufferMemory(vkDevice, vkStagingBuffer, vkStagingMemory, 0);
-            
-            cpuImageData = new byte[stagingBufferSize];
-            this.monitor.Log("✓ Staging buffer created for game content", LogLevel.Info);
 
             return true;
         }
@@ -629,6 +562,10 @@ namespace StardewVR
             if (!CreateSwapchains())
                 return false;
 
+            // Create staging buffer AFTER we know the final render resolution
+            if (!CreateStagingBuffer())
+                return false;
+
             this.monitor.Log("✓ Session initialized (waiting for Ready state)", LogLevel.Info);
             
             // Poll events once to check initial state
@@ -672,6 +609,19 @@ namespace StardewVR
         private bool CreateSwapchains()
         {
             this.monitor.Log("Creating swapchains...", LogLevel.Info);
+
+            // Get the actual game resolution NOW (not during OpenXR init)
+            var graphicsDevice = Game1.graphics?.GraphicsDevice;
+            if (graphicsDevice != null)
+            {
+                renderWidth = (uint)graphicsDevice.Viewport.Width;
+                renderHeight = (uint)graphicsDevice.Viewport.Height;
+                this.monitor.Log($"Using game resolution for swapchains: {renderWidth}x{renderHeight}", LogLevel.Info);
+            }
+            else
+            {
+                this.monitor.Log($"WARNING: Game not ready, using default resolution: {renderWidth}x{renderHeight}", LogLevel.Warn);
+            }
 
             // We need 2 swapchains (left and right eye)
             for (int eye = 0; eye < 2; eye++)
@@ -739,6 +689,82 @@ namespace StardewVR
             return true;
         }
 
+        private bool CreateStagingBuffer()
+        {
+            this.monitor.Log("Creating staging buffer...", LogLevel.Info);
+            
+            // Create staging buffer for game content transfer
+            ulong stagingBufferSize = renderWidth * renderHeight * 4; // RGBA8
+            
+            var bufferCreateInfo = new Silk.NET.Vulkan.BufferCreateInfo
+            {
+                SType = Silk.NET.Vulkan.StructureType.BufferCreateInfo,
+                Size = stagingBufferSize,
+                Usage = Silk.NET.Vulkan.BufferUsageFlags.TransferSrcBit,
+                SharingMode = Silk.NET.Vulkan.SharingMode.Exclusive
+            };
+            
+            Silk.NET.Vulkan.Result vkRes = vk.CreateBuffer(vkDevice, in bufferCreateInfo, null, out vkStagingBuffer);
+            if (vkRes != Silk.NET.Vulkan.Result.Success)
+            {
+                this.monitor.Log($"Failed to create staging buffer: {vkRes}", LogLevel.Error);
+                return false;
+            }
+            
+            // Get memory requirements
+            Silk.NET.Vulkan.MemoryRequirements memReqs;
+            vk.GetBufferMemoryRequirements(vkDevice, vkStagingBuffer, out memReqs);
+            
+            // Find host-visible memory type
+            Silk.NET.Vulkan.PhysicalDeviceMemoryProperties memProps;
+            vk.GetPhysicalDeviceMemoryProperties(vkPhysicalDevice, out memProps);
+            
+            uint memoryTypeIndex = 0;
+            bool foundMemoryType = false;
+            for (uint i = 0; i < memProps.MemoryTypeCount; i++)
+            {
+                if ((memReqs.MemoryTypeBits & (1 << (int)i)) != 0 &&
+                    (memProps.MemoryTypes[(int)i].PropertyFlags & 
+                     (Silk.NET.Vulkan.MemoryPropertyFlags.HostVisibleBit | 
+                      Silk.NET.Vulkan.MemoryPropertyFlags.HostCoherentBit)) ==
+                     (Silk.NET.Vulkan.MemoryPropertyFlags.HostVisibleBit | 
+                      Silk.NET.Vulkan.MemoryPropertyFlags.HostCoherentBit))
+                {
+                    memoryTypeIndex = i;
+                    foundMemoryType = true;
+                    break;
+                }
+            }
+            
+            if (!foundMemoryType)
+            {
+                this.monitor.Log("Failed to find suitable memory type", LogLevel.Error);
+                return false;
+            }
+            
+            // Allocate memory
+            var allocInfo = new Silk.NET.Vulkan.MemoryAllocateInfo
+            {
+                SType = Silk.NET.Vulkan.StructureType.MemoryAllocateInfo,
+                AllocationSize = memReqs.Size,
+                MemoryTypeIndex = memoryTypeIndex
+            };
+            
+            vkRes = vk.AllocateMemory(vkDevice, in allocInfo, null, out vkStagingMemory);
+            if (vkRes != Silk.NET.Vulkan.Result.Success)
+            {
+                this.monitor.Log($"Failed to allocate staging memory: {vkRes}", LogLevel.Error);
+                return false;
+            }
+            
+            vk.BindBufferMemory(vkDevice, vkStagingBuffer, vkStagingMemory, 0);
+            
+            cpuImageData = new byte[stagingBufferSize];
+            this.monitor.Log($"✓ Staging buffer created: {renderWidth}x{renderHeight} = {stagingBufferSize} bytes", LogLevel.Info);
+            
+            return true;
+        }
+
         public void UpdateTracking()
         {
             if (!IsVRActive || !isInitialized) return;
@@ -802,8 +828,62 @@ namespace StardewVR
                 if (graphicsDevice == null) return false;
                 
                 // Get current viewport size
-                int width = graphicsDevice.Viewport.Width;
-                int height = graphicsDevice.Viewport.Height;
+                uint width = (uint)graphicsDevice.Viewport.Width;
+                uint height = (uint)graphicsDevice.Viewport.Height;
+                
+                // If game resolution changed, recreate everything
+                if (width != lastGameWidth || height != lastGameHeight)
+                {
+                    this.monitor.Log($"Game resolution changed: {lastGameWidth}x{lastGameHeight} -> {width}x{height}", LogLevel.Info);
+                    this.monitor.Log("Recreating swapchains and staging buffer...", LogLevel.Info);
+                    
+                    // Cleanup old resources
+                    if (vkStagingBuffer.Handle != 0)
+                    {
+                        vk.DestroyBuffer(vkDevice, vkStagingBuffer, null);
+                        vkStagingBuffer = default;
+                    }
+                    if (vkStagingMemory.Handle != 0)
+                    {
+                        vk.FreeMemory(vkDevice, vkStagingMemory, null);
+                        vkStagingMemory = default;
+                    }
+                    
+                    // Destroy old swapchains
+                    for (int i = 0; i < xrSwapchains.Length; i++)
+                    {
+                        if (xrSwapchains[i].Handle != 0)
+                        {
+                            xr.DestroySwapchain(xrSwapchains[i]);
+                            xrSwapchains[i] = default;
+                        }
+                    }
+                    
+                    // Update render size
+                    renderWidth = width;
+                    renderHeight = height;
+                    lastGameWidth = width;
+                    lastGameHeight = height;
+                    
+                    // Recreate swapchains with new size
+                    if (!CreateSwapchains())
+                    {
+                        this.monitor.Log("Failed to recreate swapchains!", LogLevel.Error);
+                        return false;
+                    }
+                    
+                    // Recreate staging buffer with new size
+                    if (!CreateStagingBuffer())
+                    {
+                        this.monitor.Log("Failed to recreate staging buffer!", LogLevel.Error);
+                        return false;
+                    }
+                    
+                    this.monitor.Log($"✓ Recreated resources for {width}x{height}", LogLevel.Info);
+                }
+                
+                if (frameCount % 120 == 0)
+                    this.monitor.Log($"Capturing: game={width}x{height}, render={renderWidth}x{renderHeight}, buffer={cpuImageData.Length} bytes", LogLevel.Info);
                 
                 // Create a Color array to hold the backbuffer data
                 Color[] backbufferData = new Color[width * height];
@@ -812,26 +892,26 @@ namespace StardewVR
                 graphicsDevice.GetBackBufferData(backbufferData);
                 
                 // Convert Color[] to byte[] (RGBA) and flip vertically
-                int minWidth = Math.Min(width, (int)renderWidth);
-                int minHeight = Math.Min(height, (int)renderHeight);
-                
-                for (int y = 0; y < minHeight; y++)
+                for (int y = 0; y < height; y++)
                 {
-                    for (int x = 0; x < minWidth; x++)
+                    for (int x = 0; x < width; x++)
                     {
                         // Flip Y coordinate for Vulkan
-                        int srcY = height - 1 - y;
-                        int srcIdx = srcY * width + x;
-                        int dstIdx = (y * (int)renderWidth + x) * 4;
+                        int srcY = (int)height - 1 - y;
+                        int srcIdx = srcY * (int)width + x;
+                        int dstIdx = (y * (int)width + x) * 4;
                         
-                        if (srcIdx < backbufferData.Length && dstIdx + 3 < cpuImageData.Length)
+                        if (srcIdx >= backbufferData.Length || dstIdx + 3 >= cpuImageData.Length)
                         {
-                            // Swap R and B channels (BGR vs RGB difference)
-                            cpuImageData[dstIdx + 0] = backbufferData[srcIdx].B;
-                            cpuImageData[dstIdx + 1] = backbufferData[srcIdx].G;
-                            cpuImageData[dstIdx + 2] = backbufferData[srcIdx].R;
-                            cpuImageData[dstIdx + 3] = backbufferData[srcIdx].A;
+                            this.monitor.Log($"ERROR: Out of bounds! src={srcIdx}/{backbufferData.Length}, dst={dstIdx}/{cpuImageData.Length}", LogLevel.Error);
+                            return false;
                         }
+                        
+                        // Swap R and B channels (BGR vs RGB difference)
+                        cpuImageData[dstIdx + 0] = backbufferData[srcIdx].B;
+                        cpuImageData[dstIdx + 1] = backbufferData[srcIdx].G;
+                        cpuImageData[dstIdx + 2] = backbufferData[srcIdx].R;
+                        cpuImageData[dstIdx + 3] = backbufferData[srcIdx].A;
                     }
                 }
                 
@@ -839,8 +919,7 @@ namespace StardewVR
             }
             catch (Exception ex)
             {
-                if (frameCount % 60 == 0)
-                    this.monitor.Log($"Failed to capture framebuffer: {ex.Message}", LogLevel.Warn);
+                this.monitor.Log($"Failed to capture framebuffer: {ex.Message}", LogLevel.Error);
                 return false;
             }
         }
@@ -899,7 +978,7 @@ namespace StardewVR
 
                 // Only render if frame should be rendered
                 uint layerCount = 0;
-                CompositionLayerProjection* projectionLayer = null;
+                CompositionLayerBaseHeader* layerPtr = null;
                 
                 if (frameCount % 120 == 0)
                     this.monitor.Log($"ShouldRender: {frameState.ShouldRender}", LogLevel.Info);
@@ -928,29 +1007,42 @@ namespace StardewVR
                     result = xr.LocateView(xrSession, in viewLocateInfo, ref viewState, 2, &viewCountOutput, views);
                     
                     if (frameCount % 120 == 0)
+                    {
                         this.monitor.Log($"LocateViews result: {result}, viewCount: {viewCountOutput}", LogLevel.Info);
+                        if (result == Result.Success && viewCountOutput > 0)
+                        {
+                            this.monitor.Log($"  Left Eye FOV: angleLeft={views[0].Fov.AngleLeft}, angleRight={views[0].Fov.AngleRight}, angleUp={views[0].Fov.AngleUp}, angleDown={views[0].Fov.AngleDown}", LogLevel.Info);
+                            this.monitor.Log($"  Left Eye Pos: X={views[0].Pose.Position.X}, Y={views[0].Pose.Position.Y}, Z={views[0].Pose.Position.Z}", LogLevel.Info);
+                        }
+                    }
                     
                     if (result == Result.Success)
                     {
-                        // Render to swapchains
-                        var projectionViews = stackalloc CompositionLayerProjectionView[2];
+                        // Capture game framebuffer once
+                        bool captureSuccess = CaptureGameFramebuffer();
                         
-                        for (int eye = 0; eye < 2; eye++)
+                        if (!captureSuccess && frameCount % 60 == 0)
                         {
-                            // Acquire swapchain image
-                            var acquireInfo = new SwapchainImageAcquireInfo
-                            {
-                                Type = StructureType.SwapchainImageAcquireInfo
-                            };
+                            this.monitor.Log("Failed to capture framebuffer", LogLevel.Warn);
+                        }
+                        
+                        // For quad layer, only render to one swapchain
+                        int eye = 0;
+                        
+                        // Acquire swapchain image
+                        var acquireInfo = new SwapchainImageAcquireInfo
+                        {
+                            Type = StructureType.SwapchainImageAcquireInfo
+                        };
 
-                            uint imageIndex = 0;
-                            result = xr.AcquireSwapchainImage(xrSwapchains[eye], in acquireInfo, &imageIndex);
-                            
-                            if (frameCount % 120 == 0 && eye == 0)
-                                this.monitor.Log($"AcquireSwapchainImage: {result}, index: {imageIndex}", LogLevel.Info);
-                            
-                            if (result != Result.Success) continue;
-
+                        uint imageIndex = 0;
+                        result = xr.AcquireSwapchainImage(xrSwapchains[eye], in acquireInfo, &imageIndex);
+                        
+                        if (frameCount % 120 == 0)
+                            this.monitor.Log($"AcquireSwapchainImage: {result}, index: {imageIndex}", LogLevel.Info);
+                        
+                        if (result == Result.Success)
+                        {
                             // Wait for swapchain image
                             var waitInfo = new SwapchainImageWaitInfo
                             {
@@ -959,12 +1051,6 @@ namespace StardewVR
                             };
 
                             xr.WaitSwapchainImage(xrSwapchains[eye], in waitInfo);
-
-                            // Capture game framebuffer (only once per frame, not per eye)
-                            if (eye == 0)
-                            {
-                                CaptureGameFramebuffer();
-                            }
 
                             // Render the game content to the swapchain image!
                             var vkImage = swapchainImages[eye][(int)imageIndex];
@@ -1015,7 +1101,7 @@ namespace StardewVR
                                 0, 0, null, 0, null, 1, &barrier
                             );
                             
-                            // Copy from staging buffer to image
+                            // Copy from staging buffer to image (same for both eyes)
                             var bufferImageCopy = new Silk.NET.Vulkan.BufferImageCopy
                             {
                                 BufferOffset = 0,
@@ -1082,41 +1168,48 @@ namespace StardewVR
                             };
 
                             xr.ReleaseSwapchainImage(xrSwapchains[eye], in releaseInfo);
-
-                            // Set up projection view
-                            projectionViews[eye] = new CompositionLayerProjectionView
-                            {
-                                Type = StructureType.CompositionLayerProjectionView,
-                                Pose = views[eye].Pose,
-                                Fov = views[eye].Fov,
-                                SubImage = new SwapchainSubImage
-                                {
-                                    Swapchain = xrSwapchains[eye],
-                                    ImageRect = new Rect2Di
-                                    {
-                                        Offset = new Offset2Di { X = 0, Y = 0 },
-                                        Extent = new Extent2Di { Width = (int)renderWidth, Height = (int)renderHeight }
-                                    },
-                                    ImageArrayIndex = 0
-                                }
-                            };
                         }
-
-                        // Create projection layer
-                        var layer = new CompositionLayerProjection
-                        {
-                            Type = StructureType.CompositionLayerProjection,
-                            LayerFlags = 0,
-                            Space = xrSpace,
-                            ViewCount = 2,
-                            Views = projectionViews
-                        };
-
-                        projectionLayer = &layer;
-                        layerCount = 1;
+                        
+                        // Use a Quad layer positioned in space
+                        // Calculate proper aspect ratio
+                        var graphicsDevice = Game1.graphics?.GraphicsDevice;
+                        int gameWidth = graphicsDevice?.Viewport.Width ?? 1920;
+                        int gameHeight = graphicsDevice?.Viewport.Height ?? 1080;
+                        float aspectRatio = (float)gameWidth / (float)gameHeight;
+                        
+                        // Make screen height 1.5m, width based on aspect ratio
+                        float screenHeight = 1.5f;
+                        float screenWidth = screenHeight * aspectRatio;
                         
                         if (frameCount % 120 == 0)
-                            this.monitor.Log($"Submitting layer, layerCount: {layerCount}", LogLevel.Info);
+                            this.monitor.Log($"Game viewport: {gameWidth}x{gameHeight}, aspect: {aspectRatio:F2}, screen: {screenWidth:F2}m x {screenHeight:F2}m", LogLevel.Info);
+                        
+                        var quadLayer = new CompositionLayerQuad
+                        {
+                            Type = StructureType.CompositionLayerQuad,
+                            LayerFlags = CompositionLayerFlags.BlendTextureSourceAlphaBit,
+                            Space = xrSpace,
+                            EyeVisibility = EyeVisibility.Both,
+                            SubImage = new SwapchainSubImage
+                            {
+                                Swapchain = xrSwapchains[0],
+                                ImageRect = new Rect2Di
+                                {
+                                    Offset = new Offset2Di { X = 0, Y = 0 },
+                                    Extent = new Extent2Di { Width = (int)renderWidth, Height = (int)renderHeight }
+                                },
+                                ImageArrayIndex = 0
+                            },
+                            Pose = new Posef
+                            {
+                                Orientation = new Quaternionf { X = 0, Y = 0, Z = 0, W = 1 },
+                                Position = new Vector3f { X = 0, Y = 0, Z = -2.0f }
+                            },
+                            Size = new Extent2Df { Width = screenWidth, Height = screenHeight }
+                        };
+
+                        layerPtr = (CompositionLayerBaseHeader*)&quadLayer;
+                        layerCount = 1;
                     }
                 }
                 else
@@ -1132,7 +1225,7 @@ namespace StardewVR
                     DisplayTime = frameState.PredictedDisplayTime,
                     EnvironmentBlendMode = EnvironmentBlendMode.Opaque,
                     LayerCount = layerCount,
-                    Layers = (CompositionLayerBaseHeader**)&projectionLayer
+                    Layers = (CompositionLayerBaseHeader**)&layerPtr
                 };
 
                 result = xr.EndFrame(xrSession, in frameEndInfo);
@@ -1141,6 +1234,10 @@ namespace StardewVR
                     if (frameCount % 60 == 0)
                         this.monitor.Log($"EndFrame failed: {result}", LogLevel.Warn);
                     return;
+                }
+                else if (frameCount % 120 == 0)
+                {
+                    this.monitor.Log($"Frame {frameCount} completed successfully", LogLevel.Info);
                 }
 
                 if (frameCount % 120 == 0)

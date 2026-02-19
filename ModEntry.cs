@@ -19,6 +19,12 @@ namespace StardewVR
             // Initialize VR AFTER game launches, not during mod load
             helper.Events.GameLoop.GameLaunched += OnGameLaunched;
             
+            // Explore map when save is loaded
+            helper.Events.GameLoop.SaveLoaded += OnSaveLoaded;
+            
+            // Explore map when player warps to new location
+            helper.Events.Player.Warped += OnWarped;
+            
             // Update and render VR each frame
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.Display.RenderedWorld += OnRenderedWorld;
@@ -46,6 +52,26 @@ namespace StardewVR
             {
                 this.Monitor.Log($"VR init error: {ex.Message}", LogLevel.Error);
                 this.Monitor.Log($"Stack: {ex.StackTrace}", LogLevel.Error);
+            }
+        }
+
+        private void OnSaveLoaded(object sender, SaveLoadedEventArgs e)
+        {
+            // Explore the starting location when game loads
+            if (this.vrRenderer != null)
+            {
+                this.Monitor.Log("Save loaded! Exploring starting location...", LogLevel.Info);
+                this.vrRenderer.ExploreCurrentMap();
+            }
+        }
+
+        private void OnWarped(object sender, WarpedEventArgs e)
+        {
+            // When player warps to a new location, explore the map
+            if (e.IsLocalPlayer && this.vrRenderer != null)
+            {
+                this.Monitor.Log($"Player warped to: {e.NewLocation.Name}", LogLevel.Info);
+                this.vrRenderer.ExploreCurrentMap();
             }
         }
 

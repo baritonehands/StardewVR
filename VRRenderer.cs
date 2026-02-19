@@ -60,12 +60,16 @@ namespace StardewVR
 
         private SessionState sessionState = SessionState.Unknown;
         private bool sessionRunning = false;
+        
+        // 3D world representation
+        private VRWorld3D world3D;
 
         public VRRenderer(IMonitor monitor, ModConfig config, IModHelper helper)
         {
             this.monitor = monitor;
             this.config = config;
             this.helper = helper;
+            this.world3D = new VRWorld3D(monitor);
         }
 
         public bool Initialize()
@@ -814,11 +818,113 @@ namespace StardewVR
                 // End the session when it's stopping
                 xr.EndSession(xrSession);
                 sessionRunning = false;
-                this.monitor.Log("Session ended", LogLevel.Info);
+                this.monitor.Log("Session ended - VR mode closed", LogLevel.Info);
+            }
+            else if (sessionState == SessionState.Exiting)
+            {
+                // User has quit VR - exit the game
+                this.monitor.Log("VR session exiting - closing game...", LogLevel.Info);
+                Game1.quit = true;
+            }
+            else if (sessionState == SessionState.LossPending)
+            {
+                // VR connection lost
+                this.monitor.Log("VR session loss pending - closing game...", LogLevel.Warn);
+                Game1.quit = true;
             }
         }
 
         public void RenderWorldVR(SpriteBatch spriteBatch) { }
+        
+        public void ExploreCurrentMap()
+        {
+            var location = Game1.currentLocation;
+            if (location == null)
+            {
+                this.monitor.Log("No current location!", LogLevel.Warn);
+                return;
+            }
+
+            this.monitor.Log($"=== EXPLORING MAP: {location.Name} ===", LogLevel.Info);
+            this.monitor.Log($"Map size: {location.Map.DisplayWidth}x{location.Map.DisplayHeight} pixels", LogLevel.Info);
+            this.monitor.Log($"Tiles per tile: 64x64 pixels (standard)", LogLevel.Info);
+            
+            // Get layers
+            this.monitor.Log($"Total layers: {location.Map.Layers.Count}", LogLevel.Info);
+            foreach (var layer in location.Map.Layers)
+            {
+                this.monitor.Log($"  - Layer '{layer.Id}': {layer.LayerWidth}x{layer.LayerHeight} tiles", LogLevel.Info);
+            }
+
+            // Get player position
+            var playerPos = Game1.player.Position;
+            var playerTile = new Microsoft.Xna.Framework.Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
+            this.monitor.Log($"Player tile position: ({playerTile.X}, {playerTile.Y})", LogLevel.Info);
+            
+            // Sample tiles around player (5x5 area)
+            this.monitor.Log("Sampling 5x5 area around player:", LogLevel.Info);
+            
+            var backLayer = location.Map.GetLayer("Back");
+            var buildingsLayer = location.Map.GetLayer("Buildings");
+            var frontLayer = location.Map.GetLayer("Front");
+            
+            for (int dy = -2; dy <= 2; dy++)
+            {
+                for (int dx = -2; dx <= 2; dx++)
+                {
+                    int x = playerTile.X + dx;
+                    int y = playerTile.Y + dy;
+                    
+                    if (x < 0 || y < 0 || x >= backLayer.LayerWidth || y >= backLayer.LayerHeight)
+                        continue;
+                    
+                    var backTile = backLayer?.Tiles[x, y];
+                    var buildingTile = buildingsLayer?.Tiles[x, y];
+                    var frontTile = frontLayer?.Tiles[x, y];
+                    
+                    if (dx == 0 && dy == 0)
+                    {
+                        this.monitor.Log($"  [{x},{y}] (PLAYER):", LogLevel.Info);
+                    }
+                    else if (backTile != null || buildingTile != null || frontTile != null)
+                    {
+                        this.monitor.Log($"  [{x},{y}]:", LogLevel.Info);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                    
+                    if (backTile != null)
+                    {
+                        this.monitor.Log($"    Back: TileIndex={backTile.TileIndex}, Sheet={backTile.TileSheet?.Id ?? "null"}", LogLevel.Info);
+                    }
+                    
+                    if (buildingTile != null)
+                    {
+                        this.monitor.Log($"    Buildings: TileIndex={buildingTile.TileIndex}, Sheet={buildingTile.TileSheet?.Id ?? "null"}", LogLevel.Info);
+                    }
+                    
+                    if (frontTile != null)
+                    {
+                        this.monitor.Log($"    Front: TileIndex={frontTile.TileIndex}, Sheet={frontTile.TileSheet?.Id ?? "null"}", LogLevel.Info);
+                    }
+                }
+            }
+            
+            // List available tilesheets
+            this.monitor.Log("Available tilesheets:", LogLevel.Info);
+            foreach (var tilesheet in location.Map.TileSheets)
+            {
+                this.monitor.Log($"  - '{tilesheet.Id}': {tilesheet.ImageSource}, {tilesheet.SheetWidth}x{tilesheet.SheetHeight} pixels, {tilesheet.TileCount} tiles total", LogLevel.Info);
+            }
+
+            this.monitor.Log("=== EXPLORATION COMPLETE ===", LogLevel.Info);
+            
+            // Now build the 3D world representation
+            this.monitor.Log("Building 3D world...", LogLevel.Info);
+            world3D.BuildSimple3DWorld();
+        }
         
         private bool CaptureGameFramebuffer()
         {

@@ -49,9 +49,9 @@ namespace StardewVR
         {
             for (int i = 0; i < pixelBuffer.Length; i += 4)
             {
-                pixelBuffer[i + 0] = r;
-                pixelBuffer[i + 1] = g;
-                pixelBuffer[i + 2] = b;
+                pixelBuffer[i + 0] = b;  // Swap: B goes first
+                pixelBuffer[i + 1] = g;  // G stays
+                pixelBuffer[i + 2] = r;  // Swap: R goes last
                 pixelBuffer[i + 3] = 255;
             }
         }
@@ -115,9 +115,9 @@ namespace StardewVR
                         int idx = (py * width + px) * 4;
                         if (idx + 3 < pixelBuffer.Length)
                         {
-                            pixelBuffer[idx + 0] = r;
-                            pixelBuffer[idx + 1] = g;
-                            pixelBuffer[idx + 2] = b;
+                            pixelBuffer[idx + 0] = b;  // Swap: B goes first
+                            pixelBuffer[idx + 1] = g;  // G stays
+                            pixelBuffer[idx + 2] = r;  // Swap: R goes last
                             pixelBuffer[idx + 3] = 255;
                         }
                     }

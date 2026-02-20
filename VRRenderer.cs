@@ -61,6 +61,10 @@ namespace StardewVR
         private SessionState sessionState = SessionState.Unknown;
         private bool sessionRunning = false;
         
+        // VR head tracking
+        private Posef currentHeadPose;
+        private bool hasValidHeadPose = false;
+        
         // 3D world representation
         private VRWorld3D world3D;
         private SoftwareRenderer softwareRenderer;
@@ -942,8 +946,39 @@ namespace StardewVR
             // Clear to sky blue
             softwareRenderer.Clear(135, 206, 235);
             
-            // Set up camera
-            var (cameraPos, lookAt) = world3D.GetCameraTransform();
+            // Get camera transform with head tracking
+            Vector3 cameraPos, lookAt;
+            
+            if (hasValidHeadPose)
+            {
+                // Convert OpenXR quaternion to yaw/pitch
+                var quat = currentHeadPose.Orientation;
+                
+                // Convert quaternion to Euler angles
+                // Yaw (Y-axis rotation)
+                float yaw = (float)Math.Atan2(2.0f * (quat.W * quat.Y + quat.X * quat.Z),
+                                              1.0f - 2.0f * (quat.Y * quat.Y + quat.X * quat.X));
+                
+                // Pitch (X-axis rotation)
+                float sinp = 2.0f * (quat.W * quat.X - quat.Z * quat.Y);
+                float pitch;
+                if (Math.Abs(sinp) >= 1)
+                    pitch = (float)Math.CopySign(Math.PI / 2, sinp); // Use 90 degrees if out of range
+                else
+                    pitch = (float)Math.Asin(sinp);
+                
+                // Get first-person camera with head tracking
+                (cameraPos, lookAt) = world3D.GetFirstPersonCameraTransform(yaw, pitch);
+                
+                if (frameCount % 120 == 0)
+                    this.monitor.Log($"First-person camera at ({cameraPos.X:F2}, {cameraPos.Y:F2}, {cameraPos.Z:F2}), yaw={yaw:F2}, pitch={pitch:F2}", LogLevel.Info);
+            }
+            else
+            {
+                // Fallback to bird's eye view
+                (cameraPos, lookAt) = world3D.GetCameraTransform();
+            }
+            
             softwareRenderer.SetCamera(cameraPos, lookAt);
             
             // Render each floor tile
@@ -963,9 +998,11 @@ namespace StardewVR
                 var playerPos = Game1.player.Position;
                 var playerTile = new Microsoft.Xna.Framework.Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
                 
-                for (int dy = -1; dy <= 1; dy++)
+                // Render 20x20 area (10 tiles in each direction)
+                int radius = 10;
+                for (int dy = -radius; dy <= radius; dy++)
                 {
-                    for (int dx = -1; dx <= 1; dx++)
+                    for (int dx = -radius; dx <= radius; dx++)
                     {
                         int tileX = playerTile.X + dx;
                         int tileY = playerTile.Y + dy;
@@ -1210,6 +1247,13 @@ namespace StardewVR
                         }
                     }
                     
+                    // Store head pose for camera tracking (use left eye as reference)
+                    if (result == Result.Success && viewCountOutput > 0)
+                    {
+                        currentHeadPose = views[0].Pose;
+                        hasValidHeadPose = true;
+                    }
+                    
                     if (result == Result.Success)
                     {
                         // Capture or generate content once
@@ -1230,23 +1274,25 @@ namespace StardewVR
                             }
                         }
                         
-                        // For quad layer, only render to one swapchain
-                        int eye = 0;
+                        // Render to BOTH swapchains for projection layers
+                        var projectionViews = stackalloc CompositionLayerProjectionView[2];
                         
-                        // Acquire swapchain image
-                        var acquireInfo = new SwapchainImageAcquireInfo
+                        for (int eye = 0; eye < 2; eye++)
                         {
-                            Type = StructureType.SwapchainImageAcquireInfo
-                        };
+                            // Acquire swapchain image
+                            var acquireInfo = new SwapchainImageAcquireInfo
+                            {
+                                Type = StructureType.SwapchainImageAcquireInfo
+                            };
 
-                        uint imageIndex = 0;
-                        result = xr.AcquireSwapchainImage(xrSwapchains[eye], in acquireInfo, &imageIndex);
-                        
-                        if (frameCount % 120 == 0)
-                            this.monitor.Log($"AcquireSwapchainImage: {result}, index: {imageIndex}", LogLevel.Info);
-                        
-                        if (result == Result.Success)
-                        {
+                            uint imageIndex = 0;
+                            result = xr.AcquireSwapchainImage(xrSwapchains[eye], in acquireInfo, &imageIndex);
+                            
+                            if (frameCount % 120 == 0 && eye == 0)
+                                this.monitor.Log($"AcquireSwapchainImage: {result}, index: {imageIndex}", LogLevel.Info);
+                            
+                            if (result != Result.Success) continue;
+
                             // Wait for swapchain image
                             var waitInfo = new SwapchainImageWaitInfo
                             {
@@ -1256,7 +1302,7 @@ namespace StardewVR
 
                             xr.WaitSwapchainImage(xrSwapchains[eye], in waitInfo);
 
-                            // Render the game content to the swapchain image!
+                            // Render the content to the swapchain image!
                             var vkImage = swapchainImages[eye][(int)imageIndex];
                             
                             // Begin command buffer
@@ -1372,47 +1418,37 @@ namespace StardewVR
                             };
 
                             xr.ReleaseSwapchainImage(xrSwapchains[eye], in releaseInfo);
+
+                            // Set up projection view
+                            projectionViews[eye] = new CompositionLayerProjectionView
+                            {
+                                Type = StructureType.CompositionLayerProjectionView,
+                                Pose = views[eye].Pose,
+                                Fov = views[eye].Fov,
+                                SubImage = new SwapchainSubImage
+                                {
+                                    Swapchain = xrSwapchains[eye],
+                                    ImageRect = new Rect2Di
+                                    {
+                                        Offset = new Offset2Di { X = 0, Y = 0 },
+                                        Extent = new Extent2Di { Width = (int)renderWidth, Height = (int)renderHeight }
+                                    },
+                                    ImageArrayIndex = 0
+                                }
+                            };
                         }
                         
-                        // Use a Quad layer positioned in space
-                        // Calculate proper aspect ratio
-                        var graphicsDevice = Game1.graphics?.GraphicsDevice;
-                        int gameWidth = graphicsDevice?.Viewport.Width ?? 1920;
-                        int gameHeight = graphicsDevice?.Viewport.Height ?? 1080;
-                        float aspectRatio = (float)gameWidth / (float)gameHeight;
-                        
-                        // Make screen height 1.5m, width based on aspect ratio
-                        float screenHeight = 1.5f;
-                        float screenWidth = screenHeight * aspectRatio;
-                        
-                        if (frameCount % 120 == 0)
-                            this.monitor.Log($"Game viewport: {gameWidth}x{gameHeight}, aspect: {aspectRatio:F2}, screen: {screenWidth:F2}m x {screenHeight:F2}m", LogLevel.Info);
-                        
-                        var quadLayer = new CompositionLayerQuad
+                        // Create projection layer
+                        var layer = new CompositionLayerProjection
                         {
-                            Type = StructureType.CompositionLayerQuad,
-                            LayerFlags = CompositionLayerFlags.BlendTextureSourceAlphaBit,
+                            Type = StructureType.CompositionLayerProjection,
+                            LayerFlags = 0,
                             Space = xrSpace,
-                            EyeVisibility = EyeVisibility.Both,
-                            SubImage = new SwapchainSubImage
-                            {
-                                Swapchain = xrSwapchains[0],
-                                ImageRect = new Rect2Di
-                                {
-                                    Offset = new Offset2Di { X = 0, Y = 0 },
-                                    Extent = new Extent2Di { Width = (int)renderWidth, Height = (int)renderHeight }
-                                },
-                                ImageArrayIndex = 0
-                            },
-                            Pose = new Posef
-                            {
-                                Orientation = new Quaternionf { X = 0, Y = 0, Z = 0, W = 1 },
-                                Position = new Vector3f { X = 0, Y = 0, Z = -2.0f }
-                            },
-                            Size = new Extent2Df { Width = screenWidth, Height = screenHeight }
+                            ViewCount = 2,
+                            Views = projectionViews
                         };
 
-                        layerPtr = (CompositionLayerBaseHeader*)&quadLayer;
+                        layerPtr = (CompositionLayerBaseHeader*)&layer;
                         layerCount = 1;
                     }
                 }

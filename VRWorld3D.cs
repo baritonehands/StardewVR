@@ -37,7 +37,7 @@ namespace StardewVR
         }
         
         /// <summary>
-        /// Build 3D geometry for a 3x3 area around the player
+        /// Build 3D geometry for a larger area around the player
         /// </summary>
         public void BuildSimple3DWorld()
         {
@@ -64,10 +64,11 @@ namespace StardewVR
                 return;
             }
             
-            // Build a 3x3 grid around player
-            for (int dy = -1; dy <= 1; dy++)
+            // Build a 20x20 grid around player (much larger view!)
+            int radius = 10; // 10 tiles in each direction = 20x20 total
+            for (int dy = -radius; dy <= radius; dy++)
             {
-                for (int dx = -1; dx <= 1; dx++)
+                for (int dx = -radius; dx <= radius; dx++)
                 {
                     int tileX = playerTile.X + dx;
                     int tileY = playerTile.Y + dy;
@@ -150,11 +151,11 @@ namespace StardewVR
             var playerPos = Game1.player.Position;
             var playerTile = new Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
             
-            // Camera position: above and behind the player
+            // Camera position: higher up to see more tiles (like a bird's eye view)
             Vector3 cameraPos = new Vector3(
                 playerTile.X * 0.64f,
-                2.0f,  // 2 meters above ground
-                -playerTile.Y * 0.64f + 2.0f  // 2 meters back
+                8.0f,  // 8 meters above ground (higher to see 20x20 area)
+                -playerTile.Y * 0.64f + 5.0f  // 5 meters back
             );
             
             // Look at the player's position
@@ -162,6 +163,35 @@ namespace StardewVR
                 playerTile.X * 0.64f,
                 0.0f,
                 -playerTile.Y * 0.64f
+            );
+            
+            return (cameraPos, lookAt);
+        }
+        
+        /// <summary>
+        /// Get first-person camera transform with VR head tracking
+        /// </summary>
+        public (Vector3 position, Vector3 lookAt) GetFirstPersonCameraTransform(float headYaw, float headPitch)
+        {
+            // Get player position
+            var playerPos = Game1.player.Position;
+            
+            // Camera at player's eye level (standing height ~1.6m)
+            Vector3 cameraPos = new Vector3(
+                (playerPos.X / 64.0f) * 0.64f,
+                1.6f,  // Eye level
+                -(playerPos.Y / 64.0f) * 0.64f
+            );
+            
+            // Calculate look direction from head rotation
+            // Yaw rotates left/right around Y axis
+            // Pitch rotates up/down
+            float lookDist = 5.0f; // Look 5 meters ahead
+            
+            Vector3 lookAt = new Vector3(
+                cameraPos.X + (float)Math.Sin(headYaw) * (float)Math.Cos(headPitch) * lookDist,
+                cameraPos.Y + (float)Math.Sin(headPitch) * lookDist,
+                cameraPos.Z - (float)Math.Cos(headYaw) * (float)Math.Cos(headPitch) * lookDist
             );
             
             return (cameraPos, lookAt);

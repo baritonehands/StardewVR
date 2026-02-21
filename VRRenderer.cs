@@ -936,6 +936,116 @@ namespace StardewVR
         }
         
         /// <summary>
+        /// Render 3D world for a specific eye (left=0, right=1) with IPD offset
+        /// </summary>
+        private void Render3DWorldForEye(int eye)
+        {
+            // Initialize software renderer with our pixel buffer
+            softwareRenderer.Initialize((int)renderWidth, (int)renderHeight, cpuImageData);
+            
+            // Clear to sky blue
+            softwareRenderer.Clear(135, 206, 235);
+            
+            // Get camera transform with head tracking
+            Vector3 cameraPos, lookAt;
+            
+            if (hasValidHeadPose)
+            {
+                // Convert OpenXR quaternion to yaw/pitch
+                var quat = currentHeadPose.Orientation;
+                
+                // Convert quaternion to Euler angles
+                // Yaw (Y-axis rotation) - left/right
+                float yaw = (float)Math.Atan2(2.0f * (quat.W * quat.Y + quat.X * quat.Z),
+                                              1.0f - 2.0f * (quat.Y * quat.Y + quat.X * quat.X));
+                
+                // Invert yaw so turning right looks right
+                yaw = -yaw;
+                
+                // Pitch (X-axis rotation) - up/down  
+                float sinp = 2.0f * (quat.W * quat.X - quat.Z * quat.Y);
+                float pitch;
+                if (Math.Abs(sinp) >= 1)
+                    pitch = (float)Math.CopySign(Math.PI / 2, sinp);
+                else
+                    pitch = (float)Math.Asin(sinp);
+                
+                // Roll (Z-axis rotation) - tilt
+                float roll = (float)Math.Atan2(2.0f * (quat.W * quat.Z + quat.X * quat.Y),
+                                               1.0f - 2.0f * (quat.X * quat.X + quat.Z * quat.Z));
+                
+                if (frameCount % 60 == 0 && eye == 0)
+                    this.monitor.Log($"Head rotation - yaw={yaw:F2}, pitch={pitch:F2}, roll={roll:F2}", LogLevel.Info);
+                
+                // Get first-person camera - only yaw matters for world orientation
+                (cameraPos, lookAt) = world3D.GetFirstPersonCameraTransform(yaw, pitch, roll);
+                
+                // Apply IPD offset (Interpupillary Distance)
+                // Typical IPD is 63mm = 0.063m, half of that per eye = 0.0315m
+                float ipdOffset = (eye == 0) ? -0.032f : 0.032f; // Left eye: -32mm, Right eye: +32mm
+                
+                // Calculate right vector (perpendicular to look direction)
+                Vector3 lookDir = Vector3.Normalize(lookAt - cameraPos);
+                Vector3 rightVec = Vector3.Normalize(Vector3.Cross(lookDir, Vector3.Up));
+                
+                // Offset camera position by IPD
+                cameraPos += rightVec * ipdOffset;
+                lookAt += rightVec * ipdOffset;
+                
+                if (frameCount % 120 == 0 && eye == 0)
+                    this.monitor.Log($"Eye {eye}: camera at ({cameraPos.X:F2}, {cameraPos.Y:F2}, {cameraPos.Z:F2}), IPD offset={ipdOffset:F3}", LogLevel.Info);
+            }
+            else
+            {
+                // Fallback to bird's eye view
+                (cameraPos, lookAt) = world3D.GetCameraTransform();
+            }
+            
+            softwareRenderer.SetCamera(cameraPos, lookAt);
+            
+            // Render each floor tile
+            int tilesRendered = 0;
+            var location = Game1.currentLocation;
+            if (location != null)
+            {
+                var backLayer = location.Map.GetLayer("Back");
+                var playerPos = Game1.player.Position;
+                var playerTile = new Microsoft.Xna.Framework.Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
+                
+                // Render 20x20 area (10 tiles in each direction)
+                int radius = 10;
+                for (int dy = -radius; dy <= radius; dy++)
+                {
+                    for (int dx = -radius; dx <= radius; dx++)
+                    {
+                        int tileX = playerTile.X + dx;
+                        int tileY = playerTile.Y + dy;
+                        
+                        if (tileX >= 0 && tileY >= 0 && tileX < backLayer.LayerWidth && tileY < backLayer.LayerHeight)
+                        {
+                            var tile = backLayer.Tiles[tileX, tileY];
+                            if (tile != null)
+                            {
+                                Vector3 worldPos = new Vector3(tileX * 0.64f, 0.0f, -tileY * 0.64f);
+                                
+                                // Use different colors based on tile index for variety
+                                byte r = (byte)((tile.TileIndex * 37) % 200 + 55);
+                                byte g = (byte)((tile.TileIndex * 73) % 200 + 55);
+                                byte b = (byte)((tile.TileIndex * 151) % 200 + 55);
+                                
+                                softwareRenderer.RenderFloorTile(worldPos, 0.64f, r, g, b);
+                                tilesRendered++;
+                            }
+                        }
+                    }
+                }
+            }
+            
+            if (frameCount % 120 == 0 && eye == 0)
+                this.monitor.Log($"Rendered {tilesRendered} tiles for eye {eye}", LogLevel.Info);
+        }
+        
+        /// <summary>
         /// Render 3D world using software rasterization
         /// </summary>
         private void Render3DWorld()
@@ -967,8 +1077,12 @@ namespace StardewVR
                 else
                     pitch = (float)Math.Asin(sinp);
                 
+                // Roll (Z-axis rotation)
+                float roll = (float)Math.Atan2(2.0f * (quat.W * quat.Z + quat.X * quat.Y),
+                                               1.0f - 2.0f * (quat.X * quat.X + quat.Z * quat.Z));
+                
                 // Get first-person camera with head tracking
-                (cameraPos, lookAt) = world3D.GetFirstPersonCameraTransform(yaw, pitch);
+                (cameraPos, lookAt) = world3D.GetFirstPersonCameraTransform(yaw, pitch, roll);
                 
                 if (frameCount % 120 == 0)
                     this.monitor.Log($"First-person camera at ({cameraPos.X:F2}, {cameraPos.Y:F2}, {cameraPos.Z:F2}), yaw={yaw:F2}, pitch={pitch:F2}", LogLevel.Info);
@@ -985,8 +1099,9 @@ namespace StardewVR
             var tiles = world3D.GetFloorVertices();
             int tileCount = tiles.Count / 6; // 6 vertices per tile (2 triangles)
             
+            int tilesRendered = 0;
             if (frameCount % 120 == 0)
-                this.monitor.Log($"Rendering {tileCount} tiles from camera at ({cameraPos.X:F2}, {cameraPos.Y:F2}, {cameraPos.Z:F2})", LogLevel.Info);
+                this.monitor.Log($"Attempting to render up to {tileCount} tiles from camera at ({cameraPos.X:F2}, {cameraPos.Y:F2}, {cameraPos.Z:F2}) looking at ({lookAt.X:F2}, {lookAt.Y:F2}, {lookAt.Z:F2})", LogLevel.Info);
             
             // For now, just render colored rectangles for each tile
             // We'll use different colors to distinguish tiles
@@ -1020,11 +1135,15 @@ namespace StardewVR
                                 byte b = (byte)((tile.TileIndex * 151) % 200 + 55);
                                 
                                 softwareRenderer.RenderFloorTile(worldPos, 0.64f, r, g, b);
+                                tilesRendered++;
                             }
                         }
                     }
                 }
             }
+            
+            if (frameCount % 120 == 0 && tilesRendered > 0)
+                this.monitor.Log($"Successfully rendered {tilesRendered} tiles", LogLevel.Info);
         }
         
         /// <summary>
@@ -1256,29 +1375,29 @@ namespace StardewVR
                     
                     if (result == Result.Success)
                     {
-                        // Capture or generate content once
-                        if (render3DMode)
-                        {
-                            // 3D MODE: Render 3D world
-                            Render3DWorld();
-                            if (frameCount % 120 == 0)
-                                this.monitor.Log("Rendered 3D world", LogLevel.Info);
-                        }
-                        else
-                        {
-                            // 2D MODE: Capture game
-                            bool captureSuccess = CaptureGameFramebuffer();
-                            if (!captureSuccess && frameCount % 60 == 0)
-                            {
-                                this.monitor.Log("Failed to capture framebuffer", LogLevel.Warn);
-                            }
-                        }
-                        
                         // Render to BOTH swapchains for projection layers
                         var projectionViews = stackalloc CompositionLayerProjectionView[2];
                         
                         for (int eye = 0; eye < 2; eye++)
                         {
+                            // Render 3D world for THIS EYE with proper stereo offset
+                            if (render3DMode)
+                            {
+                                Render3DWorldForEye(eye);
+                            }
+                            else
+                            {
+                                // 2D MODE: Capture game once
+                                if (eye == 0)
+                                {
+                                    bool captureSuccess = CaptureGameFramebuffer();
+                                    if (!captureSuccess && frameCount % 60 == 0)
+                                    {
+                                        this.monitor.Log("Failed to capture framebuffer", LogLevel.Warn);
+                                    }
+                                }
+                            }
+                            
                             // Acquire swapchain image
                             var acquireInfo = new SwapchainImageAcquireInfo
                             {

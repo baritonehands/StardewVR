@@ -64,14 +64,18 @@ namespace StardewVR
         {
             // Build view matrix (camera transform)
             Vector3 forward = Vector3.Normalize(cameraTarget - cameraPosition);
-            Vector3 right = Vector3.Normalize(Vector3.Cross(cameraUp, forward));
-            Vector3 up = Vector3.Cross(forward, right);
             
-            // Transform to camera space
-            Vector3 camSpace = worldPos - cameraPosition;
-            float x = Vector3.Dot(camSpace, right);
-            float y = Vector3.Dot(camSpace, up);
-            float z = Vector3.Dot(camSpace, forward);
+            // CRITICAL: Always use world up (0,1,0) to prevent roll
+            // This keeps the world level even when the VR headset tilts left/right
+            Vector3 worldUp = new Vector3(0, 1, 0);
+            Vector3 right = Vector3.Normalize(Vector3.Cross(forward, worldUp));
+            Vector3 up = Vector3.Cross(right, forward); // Recalculate to ensure orthogonality
+            
+            // Transform to camera space (world -> camera)
+            Vector3 relativePos = worldPos - cameraPosition;
+            float x = Vector3.Dot(relativePos, right);
+            float y = Vector3.Dot(relativePos, up);
+            float z = Vector3.Dot(relativePos, forward);
             
             // Check if behind camera
             if (z < nearPlane)
@@ -91,8 +95,8 @@ namespace StardewVR
             screenPos.X = (projX * 0.5f + 0.5f) * width;
             screenPos.Y = (-projY * 0.5f + 0.5f) * height; // Flip Y
             
-            // Check if on screen
-            if (screenPos.X < 0 || screenPos.X >= width || screenPos.Y < 0 || screenPos.Y >= height)
+            // Check if on screen (allow some margin for partially visible quads)
+            if (screenPos.X < -100 || screenPos.X >= width + 100 || screenPos.Y < -100 || screenPos.Y >= height + 100)
                 return false;
             
             return true;

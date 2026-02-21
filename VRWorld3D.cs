@@ -171,7 +171,7 @@ namespace StardewVR
         /// <summary>
         /// Get first-person camera transform with VR head tracking
         /// </summary>
-        public (Vector3 position, Vector3 lookAt) GetFirstPersonCameraTransform(float headYaw, float headPitch)
+        public (Vector3 position, Vector3 lookAt) GetFirstPersonCameraTransform(float headYaw, float headPitch, float headRoll)
         {
             // Get player position
             var playerPos = Game1.player.Position;
@@ -184,15 +184,18 @@ namespace StardewVR
             );
             
             // Calculate look direction from head rotation
-            // Yaw rotates left/right around Y axis
-            // Pitch rotates up/down
-            float lookDist = 5.0f; // Look 5 meters ahead
+            // Use yaw (left/right) AND pitch (up/down)
+            // The world stays level because our camera Up vector is always (0,1,0)
+            float lookDist = 5.0f;
             
-            Vector3 lookAt = new Vector3(
-                cameraPos.X + (float)Math.Sin(headYaw) * (float)Math.Cos(headPitch) * lookDist,
-                cameraPos.Y + (float)Math.Sin(headPitch) * lookDist,
-                cameraPos.Z - (float)Math.Cos(headYaw) * (float)Math.Cos(headPitch) * lookDist
+            // Apply both yaw and pitch to look direction
+            Vector3 lookDirection = new Vector3(
+                (float)Math.Sin(headYaw) * (float)Math.Cos(headPitch),    // X: left/right
+                (float)Math.Sin(headPitch),                                // Y: up/down (pitch)
+                -(float)Math.Cos(headYaw) * (float)Math.Cos(headPitch)   // Z: forward/back
             );
+            
+            Vector3 lookAt = cameraPos + lookDirection * lookDist;
             
             return (cameraPos, lookAt);
         }

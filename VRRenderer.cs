@@ -68,6 +68,7 @@ namespace StardewVR
         // 3D world representation
         private VRWorld3D world3D;
         private SoftwareRenderer softwareRenderer;
+        private TilesheetLoader tilesheetLoader;
         
         // Rendering mode
         private bool render3DMode = true; // Set to true to test 3D rendering
@@ -79,6 +80,7 @@ namespace StardewVR
             this.helper = helper;
             this.world3D = new VRWorld3D(monitor);
             this.softwareRenderer = new SoftwareRenderer(monitor);
+            this.tilesheetLoader = new TilesheetLoader(monitor, helper);
         }
 
         public bool Initialize()
@@ -966,7 +968,7 @@ namespace StardewVR
             
             softwareRenderer.SetCamera(cameraPos, lookAt);
             
-            // Render each floor tile
+            // Render each floor tile WITH TEXTURES
             int tilesRendered = 0;
             var location = Game1.currentLocation;
             if (location != null)
@@ -991,12 +993,39 @@ namespace StardewVR
                             {
                                 Vector3 worldPos = new Vector3(tileX * 0.64f, 0.0f, -tileY * 0.64f);
                                 
-                                // Use different colors based on tile index for variety
-                                byte r = (byte)((tile.TileIndex * 37) % 200 + 55);
-                                byte g = (byte)((tile.TileIndex * 73) % 200 + 55);
-                                byte b = (byte)((tile.TileIndex * 151) % 200 + 55);
+                                // Get the correct tilesheet path from ImageSource
+                                string tilesheetPath = tile.TileSheet.ImageSource;
                                 
-                                softwareRenderer.RenderFloorTile(worldPos, 0.64f, r, g, b);
+                                // Get tile size from the tilesheet (might not be 64!)
+                                int tileSheetTileWidth = tile.TileSheet.TileWidth;
+                                int tileSheetTileHeight = tile.TileSheet.TileHeight;
+                                
+                                // Debug first few tiles
+                                if (tilesRendered < 3)
+                                {
+                                    this.monitor.Log($"Tile at ({tileX},{tileY}): Index={tile.TileIndex}, Sheet={tilesheetPath}, TileSize={tileSheetTileWidth}x{tileSheetTileHeight}", LogLevel.Info);
+                                }
+                                
+                                // Load tilesheet if needed
+                                tilesheetLoader.LoadTilesheet(tilesheetPath);
+                                
+                                // Get actual tile texture with correct tile size!
+                                byte[] tileTexture = tilesheetLoader.GetTilePixels(tilesheetPath, tile.TileIndex, tileSheetTileWidth);
+                                
+                                if (tileTexture != null)
+                                {
+                                    // Render with real texture (use actual tile size)
+                                    softwareRenderer.RenderFloorTileTextured(worldPos, 0.64f, tileTexture, tileSheetTileWidth);
+                                }
+                                else
+                                {
+                                    // Fallback to colored squares
+                                    byte r = (byte)((tile.TileIndex * 37) % 200 + 55);
+                                    byte g = (byte)((tile.TileIndex * 73) % 200 + 55);
+                                    byte b = (byte)((tile.TileIndex * 151) % 200 + 55);
+                                    softwareRenderer.RenderFloorTile(worldPos, 0.64f, r, g, b);
+                                }
+                                
                                 tilesRendered++;
                             }
                         }

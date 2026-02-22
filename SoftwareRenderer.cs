@@ -260,7 +260,7 @@ namespace StardewVR
         }
         
         /// <summary>
-        /// Render a floor tile in 3D
+        /// Render a floor tile in 3D with texture
         /// </summary>
         public void RenderFloorTile(Vector3 position, float size, byte r, byte g, byte b)
         {
@@ -271,6 +271,121 @@ namespace StardewVR
             Vector3 tl = position + new Vector3(0, 0, -size);
             
             DrawQuad3D(bl, br, tr, tl, r, g, b);
+        }
+        
+        /// <summary>
+        /// Render a floor tile with texture
+        /// </summary>
+        public void RenderFloorTileTextured(Vector3 position, float size, byte[] tileTexture, int tileSize = 64)
+        {
+            // Create quad corners
+            Vector3 bl = position;
+            Vector3 br = position + new Vector3(size, 0, 0);
+            Vector3 tr = position + new Vector3(size, 0, -size);
+            Vector3 tl = position + new Vector3(0, 0, -size);
+            
+            DrawQuad3DTextured(bl, br, tr, tl, tileTexture, tileSize);
+        }
+        
+        /// <summary>
+        /// Draw a textured 3D quad
+        /// </summary>
+        private void DrawQuad3DTextured(Vector3 bottomLeft, Vector3 bottomRight, Vector3 topRight, Vector3 topLeft, 
+                                        byte[] texture, int texSize)
+        {
+            // Project all 4 corners
+            bool blOk = Project3DToScreen(bottomLeft, out Vector2 blScreen);
+            bool brOk = Project3DToScreen(bottomRight, out Vector2 brScreen);
+            bool trOk = Project3DToScreen(topRight, out Vector2 trScreen);
+            bool tlOk = Project3DToScreen(topLeft, out Vector2 tlScreen);
+            
+            if (!blOk || !brOk || !trOk || !tlOk)
+                return;
+            
+            lastProjectedCount++;
+            
+            // Rasterize with texture
+            DrawTriangleTextured(blScreen, brScreen, trScreen, texture, texSize,
+                                new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0));
+            DrawTriangleTextured(blScreen, trScreen, tlScreen, texture, texSize,
+                                new Vector2(0, 1), new Vector2(1, 0), new Vector2(0, 0));
+        }
+        
+        /// <summary>
+        /// Draw textured triangle with UV coordinates
+        /// </summary>
+        private void DrawTriangleTextured(Vector2 v0, Vector2 v1, Vector2 v2, byte[] texture, int texSize,
+                                         Vector2 uv0, Vector2 uv1, Vector2 uv2)
+        {
+            // Sort vertices by Y
+            if (v0.Y > v1.Y) { var t = v0; v0 = v1; v1 = t; var tu = uv0; uv0 = uv1; uv1 = tu; }
+            if (v0.Y > v2.Y) { var t = v0; v0 = v2; v2 = t; var tu = uv0; uv0 = uv2; uv2 = tu; }
+            if (v1.Y > v2.Y) { var t = v1; v1 = v2; v2 = t; var tu = uv1; uv1 = uv2; uv2 = tu; }
+            
+            if (Math.Abs(v0.Y - v2.Y) < 0.01f) return;
+            
+            int minY = Math.Max(0, (int)Math.Ceiling(v0.Y));
+            int maxY = Math.Min(height - 1, (int)Math.Floor(v2.Y));
+            
+            if (minY > maxY) return;
+            
+            for (int y = minY; y <= maxY; y++)
+            {
+                float t = (y - v0.Y) / (v2.Y - v0.Y);
+                float x02 = v0.X + t * (v2.X - v0.X);
+                Vector2 uv02 = uv0 + (uv2 - uv0) * t;
+                
+                float x01_12;
+                Vector2 uv01_12;
+                
+                if (y < v1.Y && Math.Abs(v1.Y - v0.Y) > 0.0001f)
+                {
+                    float t01 = (y - v0.Y) / (v1.Y - v0.Y);
+                    x01_12 = v0.X + t01 * (v1.X - v0.X);
+                    uv01_12 = uv0 + (uv1 - uv0) * t01;
+                }
+                else if (Math.Abs(v2.Y - v1.Y) > 0.0001f)
+                {
+                    float t12 = (y - v1.Y) / (v2.Y - v1.Y);
+                    x01_12 = v1.X + t12 * (v2.X - v1.X);
+                    uv01_12 = uv1 + (uv2 - uv1) * t12;
+                }
+                else
+                    continue;
+                
+                int xMin = (int)Math.Min(x02, x01_12);
+                int xMax = (int)Math.Max(x02, x01_12);
+                
+                xMin = Math.Max(0, xMin);
+                xMax = Math.Min(width - 1, xMax);
+                
+                for (int x = xMin; x <= xMax; x++)
+                {
+                    // Interpolate UV
+                    float lerpT = (xMax - xMin) > 0 ? (x - xMin) / (float)(xMax - xMin) : 0;
+                    Vector2 uv = x02 < x01_12 ? 
+                        uv02 + (uv01_12 - uv02) * lerpT : 
+                        uv01_12 + (uv02 - uv01_12) * lerpT;
+                    
+                    // Sample texture
+                    int texX = (int)(uv.X * texSize) % texSize;
+                    int texY = (int)(uv.Y * texSize) % texSize;
+                    int texIdx = (texY * texSize + texX) * 4;
+                    
+                    if (texIdx + 3 < texture.Length)
+                    {
+                        int idx = (y * width + x) * 4;
+                        if (idx >= 0 && idx + 3 < pixelBuffer.Length)
+                        {
+                            pixelBuffer[idx + 0] = texture[texIdx + 0];
+                            pixelBuffer[idx + 1] = texture[texIdx + 1];
+                            pixelBuffer[idx + 2] = texture[texIdx + 2];
+                            pixelBuffer[idx + 3] = texture[texIdx + 3];
+                            totalPixelsDrawn++;
+                        }
+                    }
+                }
+            }
         }
         
         public int GetLastProjectedCount()

@@ -18,6 +18,7 @@ namespace StardewVR
         private Vector3 cameraPosition;
         private Vector3 cameraTarget;
         private Vector3 cameraUp = Vector3.Up;
+        private float cameraRoll = 0.0f; // Counter-rotation for VR roll
         
         // Projection settings
         private float fov = MathHelper.PiOver4; // 45 degrees
@@ -34,12 +35,19 @@ namespace StardewVR
             this.width = width;
             this.height = height;
             this.pixelBuffer = pixelBuffer;
+            this.lastProjectedCount = 0; // Reset counter
+            this.totalPixelsDrawn = 0; // Reset pixel counter
         }
         
         public void SetCamera(Vector3 position, Vector3 target)
         {
             this.cameraPosition = position;
             this.cameraTarget = target;
+        }
+        
+        public void SetCameraRoll(float roll)
+        {
+            this.cameraRoll = roll;
         }
         
         /// <summary>
@@ -65,10 +73,24 @@ namespace StardewVR
             // Build view matrix (camera transform)
             Vector3 forward = Vector3.Normalize(cameraTarget - cameraPosition);
             
-            // CRITICAL: Always use world up (0,1,0) to prevent roll
-            // This keeps the world level even when the VR headset tilts left/right
+            // CRITICAL: Handle the special case when looking straight up or down
             Vector3 worldUp = new Vector3(0, 1, 0);
-            Vector3 right = Vector3.Normalize(Vector3.Cross(forward, worldUp));
+            Vector3 right;
+            
+            // If forward is parallel to worldUp, use a different reference vector
+            float upDot = Math.Abs(Vector3.Dot(forward, worldUp));
+            if (upDot > 0.999f) // Nearly parallel (looking straight up or down)
+            {
+                // Use forward direction (Z axis) as reference instead
+                Vector3 worldForward = new Vector3(0, 0, -1);
+                right = Vector3.Normalize(Vector3.Cross(forward, worldForward));
+            }
+            else
+            {
+                // Normal case
+                right = Vector3.Normalize(Vector3.Cross(forward, worldUp));
+            }
+            
             Vector3 up = Vector3.Cross(right, forward); // Recalculate to ensure orthogonality
             
             // Transform to camera space (world -> camera)
@@ -130,29 +152,111 @@ namespace StardewVR
         }
         
         /// <summary>
-        /// Draw a 3D quad (4 corners) as a filled rectangle
+        /// Draw a 3D quad (4 corners) properly rasterized
         /// </summary>
         public void DrawQuad3D(Vector3 bottomLeft, Vector3 bottomRight, Vector3 topRight, Vector3 topLeft, byte r, byte g, byte b)
         {
             // Project all 4 corners
-            if (!Project3DToScreen(bottomLeft, out Vector2 blScreen)) return;
-            if (!Project3DToScreen(bottomRight, out Vector2 brScreen)) return;
-            if (!Project3DToScreen(topRight, out Vector2 trScreen)) return;
-            if (!Project3DToScreen(topLeft, out Vector2 tlScreen)) return;
+            bool blOk = Project3DToScreen(bottomLeft, out Vector2 blScreen);
+            bool brOk = Project3DToScreen(bottomRight, out Vector2 brScreen);
+            bool trOk = Project3DToScreen(topRight, out Vector2 trScreen);
+            bool tlOk = Project3DToScreen(topLeft, out Vector2 tlScreen);
             
-            // Find bounding box
-            float minX = Math.Min(Math.Min(blScreen.X, brScreen.X), Math.Min(trScreen.X, tlScreen.X));
-            float maxX = Math.Max(Math.Max(blScreen.X, brScreen.X), Math.Max(trScreen.X, tlScreen.X));
-            float minY = Math.Min(Math.Min(blScreen.Y, brScreen.Y), Math.Min(trScreen.Y, tlScreen.Y));
-            float maxY = Math.Max(Math.Max(blScreen.Y, brScreen.Y), Math.Max(trScreen.Y, tlScreen.Y));
+            if (!blOk || !brOk || !trOk || !tlOk)
+            {
+                return; // One or more corners not visible
+            }
             
-            // Draw bounding rectangle (simplified - not actually rasterizing the quad properly)
-            int x = (int)minX;
-            int y = (int)minY;
-            int w = (int)(maxX - minX);
-            int h = (int)(maxY - minY);
+            lastProjectedCount++;
             
-            DrawRect(x, y, w, h, r, g, b);
+            // Log first quad for debugging
+            if (lastProjectedCount == 1)
+            {
+                debugFirstQuad = $"Quad screen coords: BL({blScreen.X:F1},{blScreen.Y:F1}) BR({brScreen.X:F1},{brScreen.Y:F1}) TR({trScreen.X:F1},{trScreen.Y:F1}) TL({tlScreen.X:F1},{tlScreen.Y:F1})";
+            }
+            
+            // Rasterize as two triangles: (BL, BR, TR) and (BL, TR, TL)
+            DrawTriangle(blScreen, brScreen, trScreen, r, g, b);
+            DrawTriangle(blScreen, trScreen, tlScreen, r, g, b);
+        }
+        
+        public string debugFirstQuad = "";
+        
+        public string GetDebugInfo()
+        {
+            return debugFirstQuad;
+        }
+        
+        /// <summary>
+        /// Draw a filled triangle using scanline rasterization
+        /// </summary>
+        private void DrawTriangle(Vector2 v0, Vector2 v1, Vector2 v2, byte r, byte g, byte b)
+        {
+            // Sort vertices by Y coordinate (v0.Y <= v1.Y <= v2.Y)
+            if (v0.Y > v1.Y) { var temp = v0; v0 = v1; v1 = temp; }
+            if (v0.Y > v2.Y) { var temp = v0; v0 = v2; v2 = temp; }
+            if (v1.Y > v2.Y) { var temp = v1; v1 = v2; v2 = temp; }
+            
+            // Degenerate triangle (all points collinear)
+            if (Math.Abs(v0.Y - v2.Y) < 0.01f) return;
+            
+            // Scan from top to bottom
+            int minY = Math.Max(0, (int)Math.Ceiling(v0.Y));
+            int maxY = Math.Min(height - 1, (int)Math.Floor(v2.Y));
+            
+            if (minY > maxY) return; // No scanlines to draw
+            
+            int pixelsDrawn = 0;
+            for (int y = minY; y <= maxY; y++)
+            {
+                float t = (y - v0.Y) / (v2.Y - v0.Y);
+                float x02 = v0.X + t * (v2.X - v0.X);
+                
+                float x01_12;
+                if (y < v1.Y)
+                {
+                    // Top half: interpolate from v0 to v1
+                    if (Math.Abs(v1.Y - v0.Y) < 0.0001f) continue;
+                    float t01 = (y - v0.Y) / (v1.Y - v0.Y);
+                    x01_12 = v0.X + t01 * (v1.X - v0.X);
+                }
+                else
+                {
+                    // Bottom half: interpolate from v1 to v2
+                    if (Math.Abs(v2.Y - v1.Y) < 0.0001f) continue;
+                    float t12 = (y - v1.Y) / (v2.Y - v1.Y);
+                    x01_12 = v1.X + t12 * (v2.X - v1.X);
+                }
+                
+                int xMin = (int)Math.Min(x02, x01_12);
+                int xMax = (int)Math.Max(x02, x01_12);
+                
+                xMin = Math.Max(0, xMin);
+                xMax = Math.Min(width - 1, xMax);
+                
+                // Draw horizontal line
+                for (int x = xMin; x <= xMax; x++)
+                {
+                    int idx = (y * width + x) * 4;
+                    if (idx >= 0 && idx + 3 < pixelBuffer.Length)
+                    {
+                        pixelBuffer[idx + 0] = b;
+                        pixelBuffer[idx + 1] = g;
+                        pixelBuffer[idx + 2] = r;
+                        pixelBuffer[idx + 3] = 255;
+                        pixelsDrawn++;
+                    }
+                }
+            }
+            
+            totalPixelsDrawn += pixelsDrawn;
+        }
+        
+        private int totalPixelsDrawn = 0;
+        
+        public int GetTotalPixelsDrawn()
+        {
+            return totalPixelsDrawn;
         }
         
         /// <summary>
@@ -167,6 +271,68 @@ namespace StardewVR
             Vector3 tl = position + new Vector3(0, 0, -size);
             
             DrawQuad3D(bl, br, tr, tl, r, g, b);
+        }
+        
+        public int GetLastProjectedCount()
+        {
+            return lastProjectedCount;
+        }
+        
+        private int lastProjectedCount = 0;
+        
+        /// <summary>
+        /// Apply roll counter-rotation to the entire rendered image
+        /// </summary>
+        public void ApplyRollCorrection()
+        {
+            if (Math.Abs(cameraRoll) < 0.001f)
+                return; // No roll to correct
+            
+            // Create a temporary buffer for the rotated image
+            byte[] rotatedBuffer = new byte[pixelBuffer.Length];
+            Array.Copy(pixelBuffer, rotatedBuffer, pixelBuffer.Length);
+            
+            float centerX = width / 2.0f;
+            float centerY = height / 2.0f;
+            float cos = (float)Math.Cos(cameraRoll); // POSITIVE roll (inverted from before)
+            float sin = (float)Math.Sin(cameraRoll);
+            
+            // Clear original buffer
+            for (int i = 0; i < pixelBuffer.Length; i++)
+                pixelBuffer[i] = 0;
+            
+            // For each pixel in the rotated output
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    // Transform to center
+                    float dx = x - centerX;
+                    float dy = y - centerY;
+                    
+                    // Rotate backwards to find source pixel
+                    float srcX = dx * cos + dy * sin + centerX;
+                    float srcY = -dx * sin + dy * cos + centerY;
+                    
+                    int srcXi = (int)srcX;
+                    int srcYi = (int)srcY;
+                    
+                    // Copy pixel if source is in bounds
+                    if (srcXi >= 0 && srcXi < width && srcYi >= 0 && srcYi < height)
+                    {
+                        int srcIdx = (srcYi * width + srcXi) * 4;
+                        int dstIdx = (y * width + x) * 4;
+                        
+                        if (srcIdx + 3 < rotatedBuffer.Length && dstIdx + 3 < pixelBuffer.Length)
+                        {
+                            pixelBuffer[dstIdx + 0] = rotatedBuffer[srcIdx + 0];
+                            pixelBuffer[dstIdx + 1] = rotatedBuffer[srcIdx + 1];
+                            pixelBuffer[dstIdx + 2] = rotatedBuffer[srcIdx + 2];
+                            pixelBuffer[dstIdx + 3] = rotatedBuffer[srcIdx + 3];
+                        }
+                    }
+                }
+            }
         }
     }
 }

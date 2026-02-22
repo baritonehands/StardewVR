@@ -936,7 +936,7 @@ namespace StardewVR
         }
         
         /// <summary>
-        /// Render 3D world for a specific eye (left=0, right=1) with IPD offset
+        /// Render 3D world for a specific eye - using FIXED camera, OpenXR handles head tracking
         /// </summary>
         private void Render3DWorldForEye(int eye)
         {
@@ -946,60 +946,23 @@ namespace StardewVR
             // Clear to sky blue
             softwareRenderer.Clear(135, 206, 235);
             
-            // Get camera transform with head tracking
-            Vector3 cameraPos, lookAt;
+            // Use head-tracked first-person camera
+            var playerPosVec = Game1.player.Position;
             
-            if (hasValidHeadPose)
-            {
-                // Convert OpenXR quaternion to yaw/pitch
-                var quat = currentHeadPose.Orientation;
-                
-                // Convert quaternion to Euler angles
-                // Yaw (Y-axis rotation) - left/right
-                float yaw = (float)Math.Atan2(2.0f * (quat.W * quat.Y + quat.X * quat.Z),
-                                              1.0f - 2.0f * (quat.Y * quat.Y + quat.X * quat.X));
-                
-                // Invert yaw so turning right looks right
-                yaw = -yaw;
-                
-                // Pitch (X-axis rotation) - up/down  
-                float sinp = 2.0f * (quat.W * quat.X - quat.Z * quat.Y);
-                float pitch;
-                if (Math.Abs(sinp) >= 1)
-                    pitch = (float)Math.CopySign(Math.PI / 2, sinp);
-                else
-                    pitch = (float)Math.Asin(sinp);
-                
-                // Roll (Z-axis rotation) - tilt
-                float roll = (float)Math.Atan2(2.0f * (quat.W * quat.Z + quat.X * quat.Y),
-                                               1.0f - 2.0f * (quat.X * quat.X + quat.Z * quat.Z));
-                
-                if (frameCount % 60 == 0 && eye == 0)
-                    this.monitor.Log($"Head rotation - yaw={yaw:F2}, pitch={pitch:F2}, roll={roll:F2}", LogLevel.Info);
-                
-                // Get first-person camera - only yaw matters for world orientation
-                (cameraPos, lookAt) = world3D.GetFirstPersonCameraTransform(yaw, pitch, roll);
-                
-                // Apply IPD offset (Interpupillary Distance)
-                // Typical IPD is 63mm = 0.063m, half of that per eye = 0.0315m
-                float ipdOffset = (eye == 0) ? -0.032f : 0.032f; // Left eye: -32mm, Right eye: +32mm
-                
-                // Calculate right vector (perpendicular to look direction)
-                Vector3 lookDir = Vector3.Normalize(lookAt - cameraPos);
-                Vector3 rightVec = Vector3.Normalize(Vector3.Cross(lookDir, Vector3.Up));
-                
-                // Offset camera position by IPD
-                cameraPos += rightVec * ipdOffset;
-                lookAt += rightVec * ipdOffset;
-                
-                if (frameCount % 120 == 0 && eye == 0)
-                    this.monitor.Log($"Eye {eye}: camera at ({cameraPos.X:F2}, {cameraPos.Y:F2}, {cameraPos.Z:F2}), IPD offset={ipdOffset:F3}", LogLevel.Info);
-            }
-            else
-            {
-                // Fallback to bird's eye view
-                (cameraPos, lookAt) = world3D.GetCameraTransform();
-            }
+            // For the quad layer: render bird's eye view looking down
+            // The quad will be positioned horizontally at player's feet
+            Vector3 cameraPos = new Vector3(
+                (playerPosVec.X / 64.0f) * 0.64f,
+                5.0f,  // Above
+                -(playerPosVec.Y / 64.0f) * 0.64f
+            );
+            
+            // Look straight down
+            Vector3 lookAt = new Vector3(
+                (playerPosVec.X / 64.0f) * 0.64f,
+                0.0f,
+                -(playerPosVec.Y / 64.0f) * 0.64f
+            );
             
             softwareRenderer.SetCamera(cameraPos, lookAt);
             
@@ -1042,7 +1005,18 @@ namespace StardewVR
             }
             
             if (frameCount % 120 == 0 && eye == 0)
-                this.monitor.Log($"Rendered {tilesRendered} tiles for eye {eye}", LogLevel.Info);
+            {
+                int projectedCount = softwareRenderer.GetLastProjectedCount();
+                int pixelsDrawn = softwareRenderer.GetTotalPixelsDrawn();
+                string debugInfo = softwareRenderer.GetDebugInfo();
+                
+                this.monitor.Log($"Rendered {tilesRendered} tiles, {projectedCount} projected, {pixelsDrawn} pixels drawn", LogLevel.Info);
+                this.monitor.Log($"First quad: {debugInfo}", LogLevel.Info);
+            }
+            
+            // Don't apply roll correction - let VR compositor handle it naturally
+            // Counter-rotating causes blur and discomfort
+            // softwareRenderer.ApplyRollCorrection();
         }
         
         /// <summary>
@@ -1375,43 +1349,37 @@ namespace StardewVR
                     
                     if (result == Result.Success)
                     {
-                        // Render to BOTH swapchains for projection layers
-                        var projectionViews = stackalloc CompositionLayerProjectionView[2];
-                        
-                        for (int eye = 0; eye < 2; eye++)
+                        // For quad layer: render ONCE (not per-eye)
+                        if (render3DMode)
                         {
-                            // Render 3D world for THIS EYE with proper stereo offset
-                            if (render3DMode)
+                            Render3DWorldForEye(0); // Render from eye 0 perspective
+                        }
+                        else
+                        {
+                            bool captureSuccess = CaptureGameFramebuffer();
+                            if (!captureSuccess && frameCount % 60 == 0)
                             {
-                                Render3DWorldForEye(eye);
+                                this.monitor.Log("Failed to capture framebuffer", LogLevel.Warn);
                             }
-                            else
-                            {
-                                // 2D MODE: Capture game once
-                                if (eye == 0)
-                                {
-                                    bool captureSuccess = CaptureGameFramebuffer();
-                                    if (!captureSuccess && frameCount % 60 == 0)
-                                    {
-                                        this.monitor.Log("Failed to capture framebuffer", LogLevel.Warn);
-                                    }
-                                }
-                            }
-                            
-                            // Acquire swapchain image
-                            var acquireInfo = new SwapchainImageAcquireInfo
-                            {
-                                Type = StructureType.SwapchainImageAcquireInfo
-                            };
+                        }
+                        
+                        // Only use first swapchain for quad layer
+                        int eye = 0;
+                        
+                        // Acquire swapchain image
+                        var acquireInfo = new SwapchainImageAcquireInfo
+                        {
+                            Type = StructureType.SwapchainImageAcquireInfo
+                        };
 
-                            uint imageIndex = 0;
-                            result = xr.AcquireSwapchainImage(xrSwapchains[eye], in acquireInfo, &imageIndex);
-                            
-                            if (frameCount % 120 == 0 && eye == 0)
-                                this.monitor.Log($"AcquireSwapchainImage: {result}, index: {imageIndex}", LogLevel.Info);
-                            
-                            if (result != Result.Success) continue;
-
+                        uint imageIndex = 0;
+                        result = xr.AcquireSwapchainImage(xrSwapchains[eye], in acquireInfo, &imageIndex);
+                        
+                        if (frameCount % 120 == 0)
+                            this.monitor.Log($"AcquireSwapchainImage: {result}, index: {imageIndex}", LogLevel.Info);
+                        
+                        if (result == Result.Success)
+                        {
                             // Wait for swapchain image
                             var waitInfo = new SwapchainImageWaitInfo
                             {
@@ -1537,37 +1505,45 @@ namespace StardewVR
                             };
 
                             xr.ReleaseSwapchainImage(xrSwapchains[eye], in releaseInfo);
-
-                            // Set up projection view
-                            projectionViews[eye] = new CompositionLayerProjectionView
-                            {
-                                Type = StructureType.CompositionLayerProjectionView,
-                                Pose = views[eye].Pose,
-                                Fov = views[eye].Fov,
-                                SubImage = new SwapchainSubImage
-                                {
-                                    Swapchain = xrSwapchains[eye],
-                                    ImageRect = new Rect2Di
-                                    {
-                                        Offset = new Offset2Di { X = 0, Y = 0 },
-                                        Extent = new Extent2Di { Width = (int)renderWidth, Height = (int)renderHeight }
-                                    },
-                                    ImageArrayIndex = 0
-                                }
-                            };
                         }
                         
-                        // Create projection layer
-                        var layer = new CompositionLayerProjection
+                        // Create a QUAD layer positioned at the player's feet showing the floor
+                        // This is rendered to world space, not eye space
+                        var graphicsDevice = Game1.graphics?.GraphicsDevice;
+                        int gameWidth = graphicsDevice?.Viewport.Width ?? 2560;
+                        int gameHeight = graphicsDevice?.Viewport.Height ?? 1440;
+                        
+                        var quadLayer = new CompositionLayerQuad
                         {
-                            Type = StructureType.CompositionLayerProjection,
-                            LayerFlags = 0,
+                            Type = StructureType.CompositionLayerQuad,
+                            LayerFlags = CompositionLayerFlags.BlendTextureSourceAlphaBit,
                             Space = xrSpace,
-                            ViewCount = 2,
-                            Views = projectionViews
+                            EyeVisibility = EyeVisibility.Both,
+                            SubImage = new SwapchainSubImage
+                            {
+                                Swapchain = xrSwapchains[0], // Use first swapchain for both eyes
+                                ImageRect = new Rect2Di
+                                {
+                                    Offset = new Offset2Di { X = 0, Y = 0 },
+                                    Extent = new Extent2Di { Width = (int)renderWidth, Height = (int)renderHeight }
+                                },
+                                ImageArrayIndex = 0
+                            },
+                            Pose = new Posef
+                            {
+                                // Rotate to lie flat, facing UP
+                                Orientation = new Quaternionf { X = -0.7071f, Y = 0, Z = 0, W = 0.7071f },
+                                Position = new Vector3f 
+                                { 
+                                    X = 0,      // Centered on player
+                                    Y = -1.6f,  // BELOW eye level (at feet)
+                                    Z = 0       // Centered forward/back
+                                }
+                            },
+                            Size = new Extent2Df { Width = 6.0f, Height = 6.0f } // 6m x 6m floor quad
                         };
 
-                        layerPtr = (CompositionLayerBaseHeader*)&layer;
+                        layerPtr = (CompositionLayerBaseHeader*)&quadLayer;
                         layerCount = 1;
                     }
                 }

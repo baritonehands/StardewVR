@@ -49,6 +49,8 @@ namespace StardewVR
                 Color[] colorData = new Color[width * height];
                 texture.GetData(colorData);
                 
+                this.monitor.Log($"Loaded tilesheet: {tilesheetPath} - Texture is {width}x{height} pixels", LogLevel.Info);
+                
                 // Convert to BGRA byte array for our renderer
                 byte[] pixels = new byte[width * height * 4];
                 for (int i = 0; i < colorData.Length; i++)
@@ -99,7 +101,13 @@ namespace StardewVR
             // Debug first few extractions
             if (tileCache.Count < 5)
             {
-                this.monitor.Log($"Extracting tile {tileIndex}: sheet={texture.Width}x{texture.Height}, tilesPerRow={tilesPerRow}, tilePos=({tileX},{tileY})", LogLevel.Info);
+                this.monitor.Log($"Extracting tile {tileIndex} from {tilesheetName}: sheet={texture.Width}x{texture.Height}, tileSize={tileSize}x{tileSize}, tilesPerRow={tilesPerRow}, tilePos=({tileX},{tileY})", LogLevel.Info);
+            }
+            
+            // Also debug specific problematic tiles
+            if (tilesheetName.Contains("farmhouse") && (tileIndex == 64 || tileIndex == 0))
+            {
+                this.monitor.Log($"FARMHOUSE tile {tileIndex}: sheet={texture.Width}x{texture.Height}, tilesPerRow={tilesPerRow}, extracting from ({tileX},{tileY})", LogLevel.Info);
             }
             
             // Check if tile position is valid

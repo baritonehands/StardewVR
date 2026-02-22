@@ -21,7 +21,7 @@ namespace StardewVR
         private float cameraRoll = 0.0f; // Counter-rotation for VR roll
         
         // Projection settings
-        private float fov = MathHelper.PiOver4; // 45 degrees
+        private float fov = MathHelper.PiOver2; // 90 degrees - wider FOV to see more tiles
         private float nearPlane = 0.1f;
         private float farPlane = 100.0f;
         

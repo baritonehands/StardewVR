@@ -1513,7 +1513,7 @@ namespace StardewVR
                         
                         // Calculate aspect ratio of rendered image
                         float aspectRatio = (float)renderWidth / (float)renderHeight;
-                        float quadHeight = 20.0f; // 20 meters tall
+                        float quadHeight = 10.0f; // 10 meters (more reasonable)
                         float quadWidth = quadHeight * aspectRatio; // Match aspect ratio
                         
                         if (frameCount % 120 == 0)

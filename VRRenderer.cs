@@ -1510,8 +1510,14 @@ namespace StardewVR
                         // Create a QUAD layer positioned at the player's feet showing the floor
                         // This is rendered to world space, not eye space
                         var graphicsDevice = Game1.graphics?.GraphicsDevice;
-                        int gameWidth = graphicsDevice?.Viewport.Width ?? 2560;
-                        int gameHeight = graphicsDevice?.Viewport.Height ?? 1440;
+                        
+                        // Calculate aspect ratio of rendered image
+                        float aspectRatio = (float)renderWidth / (float)renderHeight;
+                        float quadHeight = 20.0f; // 20 meters tall
+                        float quadWidth = quadHeight * aspectRatio; // Match aspect ratio
+                        
+                        if (frameCount % 120 == 0)
+                            this.monitor.Log($"Quad: {quadWidth:F1}m x {quadHeight:F1}m (aspect {aspectRatio:F2})", LogLevel.Info);
                         
                         var quadLayer = new CompositionLayerQuad
                         {
@@ -1540,7 +1546,7 @@ namespace StardewVR
                                     Z = 0       // Centered forward/back
                                 }
                             },
-                            Size = new Extent2Df { Width = 6.0f, Height = 6.0f } // 6m x 6m floor quad
+                            Size = new Extent2Df { Width = quadWidth, Height = quadHeight }
                         };
 
                         layerPtr = (CompositionLayerBaseHeader*)&quadLayer;

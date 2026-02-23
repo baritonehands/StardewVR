@@ -55,54 +55,43 @@ namespace StardewVR
             var playerTile = new Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
             
             this.monitor.Log($"Building 3D world around player at ({playerTile.X}, {playerTile.Y})", LogLevel.Info);
-            
-            // Get the Back layer (floor)
-            var backLayer = location.Map.GetLayer("Back");
-            if (backLayer == null)
+
+            foreach (var layer in location.Map.Layers)
             {
-                this.monitor.Log("No Back layer found!", LogLevel.Error);
-                return;
-            }
-            
-            // Build a 20x20 grid around player (much larger view!)
-            int radius = 10; // 10 tiles in each direction = 20x20 total
-            for (int dy = -radius; dy <= radius; dy++)
-            {
-                for (int dx = -radius; dx <= radius; dx++)
+                // Render full map
+                for (int tileX = 0; tileX < layer.LayerWidth; tileX++)
                 {
-                    int tileX = playerTile.X + dx;
-                    int tileY = playerTile.Y + dy;
-                    
-                    // Check bounds
-                    if (tileX < 0 || tileY < 0 || tileX >= backLayer.LayerWidth || tileY >= backLayer.LayerHeight)
-                        continue;
-                    
-                    var tile = backLayer.Tiles[tileX, tileY];
-                    if (tile != null)
+                    for (int tileY = 0; tileY < layer.LayerHeight; tileY++)
                     {
-                        // Convert tile position to 3D world coordinates
-                        // In Stardew: +X is right, +Y is down
-                        // In 3D VR: +X is right, +Y is up, +Z is forward
-                        // So we map: Stardew X -> VR X, Stardew Y -> VR -Z
-                        
-                        var worldPos = new Vector3(
-                            tileX * 0.64f,  // Each tile is 64 pixels = 0.64 meters in VR
-                            0.0f,           // Floor is at Y=0
-                            -tileY * 0.64f  // Negative Z because Stardew Y goes down
-                        );
-                        
-                        floorTiles.Add(new FloorTile
+                        var tile = layer.Tiles[tileX, tileY];
+                        if (tile != null)
                         {
-                            Position = worldPos,
-                            TileIndex = tile.TileIndex,
-                            TileSheetName = tile.TileSheet?.Id ?? "unknown"
-                        });
-                        
-                        this.monitor.Log($"  Tile ({tileX},{tileY}): Index={tile.TileIndex}, Sheet={tile.TileSheet?.Id}, WorldPos=({worldPos.X:F2}, {worldPos.Y:F2}, {worldPos.Z:F2})", LogLevel.Debug);
+                            // Convert tile position to 3D world coordinates
+                            // In Stardew: +X is right, +Y is down
+                            // In 3D VR: +X is right, +Y is up, +Z is forward
+                            // So we map: Stardew X -> VR X, Stardew Y -> VR -Z
+
+                            var worldPos = new Vector3(
+                                tileX * 0.64f, // Each tile is 64 pixels = 0.64 meters in VR
+                                0.0f, // Floor is at Y=0
+                                -tileY * 0.64f // Negative Z because Stardew Y goes down
+                            );
+
+                            floorTiles.Add(new FloorTile
+                            {
+                                Position = worldPos,
+                                TileIndex = tile.TileIndex,
+                                TileSheetName = tile.TileSheet?.Id ?? "unknown"
+                            });
+
+                            this.monitor.Log(
+                                $"  Tile ({tileX},{tileY}): Index={tile.TileIndex}, Sheet={tile.TileSheet?.Id}, WorldPos=({worldPos.X:F2}, {worldPos.Y:F2}, {worldPos.Z:F2})",
+                                LogLevel.Debug);
+                        }
                     }
                 }
             }
-            
+
             this.monitor.Log($"Built {floorTiles.Count} floor tiles", LogLevel.Info);
         }
         

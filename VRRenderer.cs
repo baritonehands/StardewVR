@@ -978,9 +978,7 @@ namespace StardewVR
                     var playerPos = Game1.player.Position;
                     var playerTile =
                         new Microsoft.Xna.Framework.Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
-
-                    // Render 20x20 area (10 tiles in each direction)
-                    int radius = 10;
+                    
                     for (int tileX = 0; tileX < layer.LayerWidth; tileX++)
                     {
                         for (int tileY = 0; tileY < layer.LayerHeight; tileY++)

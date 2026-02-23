@@ -954,14 +954,14 @@ namespace StardewVR
             // For the quad layer: render bird's eye view looking down
             // The quad will be positioned horizontally at player's feet
             Vector3 cameraPos = new Vector3(
-                (playerPosVec.X / 64.0f) * 0.64f,
+                -(playerPosVec.X / 64.0f) * 0.64f,
                 5.0f,  // Above
                 -(playerPosVec.Y / 64.0f) * 0.64f
             );
             
             // Look straight down
             Vector3 lookAt = new Vector3(
-                (playerPosVec.X / 64.0f) * 0.64f,
+                -(playerPosVec.X / 64.0f) * 0.64f,
                 0.0f,
                 -(playerPosVec.Y / 64.0f) * 0.64f
             );
@@ -986,7 +986,7 @@ namespace StardewVR
                             var tile = layer.Tiles[tileX, tileY];
                             if (tile != null)
                             {
-                                Vector3 worldPos = new Vector3(tileX * 0.64f, 0.0f, -tileY * 0.64f);
+                                Vector3 worldPos = new Vector3(-tileX * 0.64f, 0.0f, -tileY * 0.64f);
 
                                 // Get the correct tilesheet path from ImageSource
                                 string tilesheetPath = tile.TileSheet.ImageSource;

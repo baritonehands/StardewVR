@@ -304,11 +304,11 @@ namespace StardewVR
             
             lastProjectedCount++;
             
-            // Rasterize with texture (flip V coordinates for correct orientation)
+            // Rasterize with texture (flip both U and V for correct orientation)
             DrawTriangleTextured(blScreen, brScreen, trScreen, texture, texSize,
-                                new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1));
+                                new Vector2(1, 0), new Vector2(0, 0), new Vector2(0, 1));
             DrawTriangleTextured(blScreen, trScreen, tlScreen, texture, texSize,
-                                new Vector2(0, 0), new Vector2(1, 1), new Vector2(0, 1));
+                                new Vector2(1, 0), new Vector2(0, 1), new Vector2(1, 1));
         }
         
         /// <summary>

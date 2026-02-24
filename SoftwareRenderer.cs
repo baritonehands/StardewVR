@@ -304,7 +304,7 @@ namespace StardewVR
             
             lastProjectedCount++;
             
-            // Rasterize with texture (flip both U and V for correct orientation)
+            // Rasterize with texture (both U and V flipped for correct orientation)
             DrawTriangleTextured(blScreen, brScreen, trScreen, texture, texSize,
                                 new Vector2(1, 0), new Vector2(0, 0), new Vector2(0, 1));
             DrawTriangleTextured(blScreen, trScreen, tlScreen, texture, texSize,
@@ -374,13 +374,25 @@ namespace StardewVR
                     
                     if (texIdx + 3 < texture.Length)
                     {
+                        // Get pixel color
+                        byte b = texture[texIdx + 0];
+                        byte g = texture[texIdx + 1];
+                        byte r = texture[texIdx + 2];
+                        byte a = texture[texIdx + 3];
+                        
+                        // Skip transparent pixels:
+                        // 1. If alpha is 0 (fully transparent)
+                        // 2. If RGB is pure black (0,0,0) - Stardew uses this for transparency
+                        if (a == 0 || (r == 0 && g == 0 && b == 0))
+                            continue;
+                        
                         int idx = (y * width + x) * 4;
                         if (idx >= 0 && idx + 3 < pixelBuffer.Length)
                         {
-                            pixelBuffer[idx + 0] = texture[texIdx + 0];
-                            pixelBuffer[idx + 1] = texture[texIdx + 1];
-                            pixelBuffer[idx + 2] = texture[texIdx + 2];
-                            pixelBuffer[idx + 3] = texture[texIdx + 3];
+                            pixelBuffer[idx + 0] = b;
+                            pixelBuffer[idx + 1] = g;
+                            pixelBuffer[idx + 2] = r;
+                            pixelBuffer[idx + 3] = a;
                             totalPixelsDrawn++;
                         }
                     }

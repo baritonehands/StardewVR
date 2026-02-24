@@ -24,6 +24,10 @@ namespace StardewVR
         private readonly IMonitor monitor;
         private readonly ModConfig config;
         private readonly IModHelper helper;
+        
+        private const float TILE_SIZE_VR = 1.6f;
+        private const float PIXELS_PER_TILE = 64.0f; 
+        private const float QUAD_HEIGHT = 22.5f * TILE_SIZE_VR;
 
         // OpenXR objects
         private XR xr;
@@ -51,8 +55,8 @@ namespace StardewVR
         private uint lastGameWidth = 0;
         private uint lastGameHeight = 0;
 
-        private uint renderWidth = 1920;
-        private uint renderHeight = 1080;
+        private uint renderWidth = 2560;
+        private uint renderHeight = 1440;
 
         public bool IsVRActive { get; private set; }
         private bool isInitialized = false;
@@ -954,16 +958,16 @@ namespace StardewVR
             // For the quad layer: render bird's eye view looking down
             // The quad will be positioned horizontally at player's feet
             Vector3 cameraPos = new Vector3(
-                -(playerPosVec.X / 64.0f) * 0.64f,
-                5.0f,  // Above
-                -(playerPosVec.Y / 64.0f) * 0.64f
+                -(playerPosVec.X / PIXELS_PER_TILE) * TILE_SIZE_VR,
+                QUAD_HEIGHT / 2f,  // Above
+                -(playerPosVec.Y / PIXELS_PER_TILE) * TILE_SIZE_VR
             );
             
             // Look straight down
             Vector3 lookAt = new Vector3(
-                -(playerPosVec.X / 64.0f) * 0.64f,
+                -(playerPosVec.X / PIXELS_PER_TILE) * TILE_SIZE_VR,
                 0.0f,
-                -(playerPosVec.Y / 64.0f) * 0.64f
+                -(playerPosVec.Y / PIXELS_PER_TILE) * TILE_SIZE_VR
             );
             
             softwareRenderer.SetCamera(cameraPos, lookAt);
@@ -977,7 +981,7 @@ namespace StardewVR
                 {
                     var playerPos = Game1.player.Position;
                     var playerTile =
-                        new Microsoft.Xna.Framework.Point((int)(playerPos.X / 64), (int)(playerPos.Y / 64));
+                        new Microsoft.Xna.Framework.Point((int)(playerPos.X / PIXELS_PER_TILE), (int)(playerPos.Y / PIXELS_PER_TILE));
                     
                     for (int tileX = 0; tileX < layer.LayerWidth; tileX++)
                     {
@@ -986,7 +990,7 @@ namespace StardewVR
                             var tile = layer.Tiles[tileX, tileY];
                             if (tile != null)
                             {
-                                Vector3 worldPos = new Vector3(-tileX * 0.64f, 0.0f, -tileY * 0.64f);
+                                Vector3 worldPos = new Vector3(-tileX * TILE_SIZE_VR, 0.0f, -tileY * TILE_SIZE_VR);
 
                                 // Get the correct tilesheet path from ImageSource
                                 string tilesheetPath = tile.TileSheet.ImageSource;
@@ -1035,7 +1039,7 @@ namespace StardewVR
                                 if (tileTexture != null)
                                 {
                                     // Render with real texture (use actual tile size)
-                                    softwareRenderer.RenderFloorTileTextured(worldPos, 0.64f, tileTexture,
+                                    softwareRenderer.RenderFloorTileTextured(worldPos, TILE_SIZE_VR, tileTexture,
                                         tileSheetTileWidth);
                                 }
                                 else
@@ -1044,7 +1048,7 @@ namespace StardewVR
                                     byte r = (byte)((tile.TileIndex * 37) % 200 + 55);
                                     byte g = (byte)((tile.TileIndex * 73) % 200 + 55);
                                     byte b = (byte)((tile.TileIndex * 151) % 200 + 55);
-                                    softwareRenderer.RenderFloorTile(worldPos, 0.64f, r, g, b);
+                                    softwareRenderer.RenderFloorTile(worldPos, TILE_SIZE_VR, r, g, b);
                                 }
 
                                 tilesRendered++;
@@ -1154,14 +1158,14 @@ namespace StardewVR
                             var tile = backLayer.Tiles[tileX, tileY];
                             if (tile != null)
                             {
-                                Vector3 worldPos = new Vector3(tileX * 0.64f, 0.0f, -tileY * 0.64f);
+                                Vector3 worldPos = new Vector3(tileX * TILE_SIZE_VR, 0.0f, -tileY * TILE_SIZE_VR);
                                 
                                 // Use different colors based on tile index for variety
                                 byte r = (byte)((tile.TileIndex * 37) % 200 + 55);
                                 byte g = (byte)((tile.TileIndex * 73) % 200 + 55);
                                 byte b = (byte)((tile.TileIndex * 151) % 200 + 55);
                                 
-                                softwareRenderer.RenderFloorTile(worldPos, 0.64f, r, g, b);
+                                softwareRenderer.RenderFloorTile(worldPos, TILE_SIZE_VR, r, g, b);
                                 tilesRendered++;
                             }
                         }
@@ -1566,11 +1570,11 @@ namespace StardewVR
                         
                         // Calculate aspect ratio of rendered image
                         float aspectRatio = (float)renderWidth / (float)renderHeight;
-                        float quadHeight = 10.0f; // 10 meters (more reasonable)
-                        float quadWidth = quadHeight * aspectRatio; // Match aspect ratio
+                        
+                        float quadWidth = QUAD_HEIGHT * aspectRatio; // Match aspect ratio
                         
                         if (frameCount % 120 == 0)
-                            this.monitor.Log($"Quad: {quadWidth:F1}m x {quadHeight:F1}m (aspect {aspectRatio:F2})", LogLevel.Info);
+                            this.monitor.Log($"Quad: {quadWidth:F1}m x {QUAD_HEIGHT:F1}m (aspect {aspectRatio:F2})", LogLevel.Info);
                         
                         var quadLayer = new CompositionLayerQuad
                         {
@@ -1599,7 +1603,7 @@ namespace StardewVR
                                     Z = 0       // Centered forward/back
                                 }
                             },
-                            Size = new Extent2Df { Width = quadWidth, Height = quadHeight }
+                            Size = new Extent2Df { Width = quadWidth, Height = QUAD_HEIGHT }
                         };
 
                         layerPtr = (CompositionLayerBaseHeader*)&quadLayer;
